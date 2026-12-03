@@ -224,6 +224,29 @@ def test_interactive_priority_gate():
     assert server_mod._interactive_idle.is_set()
 
 
+class _FakePageEngine:
+    def is_model_loaded(self):
+        return True
+
+    def requires_line_segmentation(self):
+        return False
+
+    def transcribe_line(self, _img, _config=None):
+        from types import SimpleNamespace
+        return SimpleNamespace(text="fake text", confidence=0.9)
+
+
+def _give_own_slot(monkeypatch, c):
+    """Load a fake engine as the client's own slot (batch jobs require one)."""
+    c.get("/api/session")
+    session = server_mod.sessions[c.cookies.get("polyscriptor_session")]
+    slot = server_mod.EngineSlot(engine=_FakePageEngine(), engine_name="FakePage",
+                                 config={}, pool_key="fake-job-slot", ref_count=1)
+    monkeypatch.setattr(server_mod, "engine_pool", {"fake-job-slot": slot}, raising=False)
+    monkeypatch.setattr(session, "pool_key", "fake-job-slot", raising=False)
+    return slot
+
+
 def test_job_unknown_id_404():
     assert client.get("/api/v1/jobs/does-not-exist").status_code == 404
 
@@ -242,7 +265,8 @@ def test_job_limit_returns_429(monkeypatch):
     assert resp.status_code == 429
 
 
-def test_job_requires_key_when_auth_enabled(enabled_registry):
+def test_job_requires_key_when_auth_enabled(enabled_registry, monkeypatch):
+    _give_own_slot(monkeypatch, client)
     up = client.post("/api/image/upload",
                      files={"file": ("t.png", _png_bytes(), "image/png")})
     image_id = up.json()["image_id"]
@@ -258,8 +282,9 @@ def test_job_requires_key_when_auth_enabled(enabled_registry):
     client.delete(f"/api/v1/jobs/{job_id}", headers={"X-API-Key": "alice-key-123"})
 
 
-def test_job_cancel_queued():
+def test_job_cancel_queued(monkeypatch):
     # Module-level client has no running worker (no lifespan) -> job stays queued
+    _give_own_slot(monkeypatch, client)
     up = client.post("/api/image/upload",
                      files={"file": ("t.png", _png_bytes(), "image/png")})
     image_id = up.json()["image_id"]
@@ -272,10 +297,23 @@ def test_job_cancel_queued():
     assert client.get(f"/api/v1/jobs/{job_id}").json()["status"] == "cancelled"
 
 
-def test_job_lifecycle_errors_without_engine():
-    """Full worker roundtrip: job runs and fails cleanly (no engine loaded)."""
+def test_job_submit_without_engine_returns_400():
+    """No own slot -> refused at submit, not queued to fail (or run elsewhere) later.
+    Module client on purpose: a second lifespan client would bind the module-level
+    job queue to another event loop."""
+    c = TestClient(app)
+    up = c.post("/api/image/upload",
+                files={"file": ("t.png", _png_bytes(), "image/png")})
+    resp = c.post("/api/v1/jobs", json={"image_id": up.json()["image_id"]})
+    assert resp.status_code == 400
+    assert "No engine loaded" in resp.json()["detail"]
+
+
+def test_job_lifecycle_runs_on_own_slot(monkeypatch):
+    """Full worker roundtrip: the job runs on the session's slot and finishes."""
     import time as _t
     with TestClient(app) as c:  # context manager runs startup -> worker task
+        slot = _give_own_slot(monkeypatch, c)
         up = c.post("/api/image/upload",
                     files={"file": ("t.png", _png_bytes(), "image/png")})
         image_id = up.json()["image_id"]
@@ -283,13 +321,16 @@ def test_job_lifecycle_errors_without_engine():
         assert created.status_code == 202
         job_id = created.json()["job_id"]
         status = None
-        for _ in range(100):
+        # generous: the first job imports the segmenter modules (kraken, ~seconds)
+        for _ in range(600):
             status = c.get(f"/api/v1/jobs/{job_id}").json()
             if status["status"] in ("done", "error"):
                 break
             _t.sleep(0.05)
-        assert status["status"] == "error"
-        assert "No engine loaded" in status["error"]
+        assert status["status"] == "done", status
+        assert status["engine"] == "FakePage"
+        assert status["lines"][0]["text"] == "fake text"
+        assert slot.ref_count == 1  # the job's reference is released again
         # Own job list contains it
         listed = c.get("/api/v1/jobs").json()["jobs"]
         assert any(j["job_id"] == job_id for j in listed)

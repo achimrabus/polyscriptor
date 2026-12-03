@@ -333,12 +333,21 @@ class _FakeUnloadableEngine:
         return self.unload_calls == 0
 
 
+def _give_session_engine(monkeypatch, engine, name="FakeCompare", config=None):
+    """Load `engine` as this client's own slot (what /api/engine/load leaves)."""
+    session_id = client.cookies.get("polyscriptor_session")
+    session = server_mod.sessions[session_id]
+    slot = server_mod.EngineSlot(engine=engine, engine_name=name,
+                                 config=config or {}, pool_key="fake-own-slot", ref_count=1)
+    monkeypatch.setattr(server_mod, "engine_pool", {"fake-own-slot": slot}, raising=False)
+    monkeypatch.setattr(session, "pool_key", "fake-own-slot", raising=False)
+    return slot
+
+
 def test_compare_without_base_transcription_returns_400(monkeypatch):
     data = _upload_image()
     image_id = data["image_id"]
-    monkeypatch.setattr(server_mod, "loaded_engine", _FakeCompareEngine(["alpha"]), raising=False)
-    monkeypatch.setattr(server_mod, "loaded_engine_name", "FakeCompare", raising=False)
-    monkeypatch.setattr(server_mod, "loaded_config", {"model": "fake-compare"}, raising=False)
+    _give_session_engine(monkeypatch, _FakeCompareEngine(["alpha"]), config={"model": "fake-compare"})
 
     resp = client.post("/api/compare/run", json={"image_id": image_id})
     assert resp.status_code == 400
@@ -375,9 +384,7 @@ def test_compare_run_uses_cached_base_results(monkeypatch):
         kind="primary",
     )
 
-    monkeypatch.setattr(server_mod, "loaded_engine", _FakeCompareEngine(["alpha", "theta"]), raising=False)
-    monkeypatch.setattr(server_mod, "loaded_engine_name", "FakeCompare", raising=False)
-    monkeypatch.setattr(server_mod, "loaded_config", {"model": "fake-compare"}, raising=False)
+    _give_session_engine(monkeypatch, _FakeCompareEngine(["alpha", "theta"]), config={"model": "fake-compare"})
 
     resp = client.post("/api/compare/run", json={"image_id": image_id})
     assert resp.status_code == 200

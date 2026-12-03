@@ -241,10 +241,34 @@ async def _maybe_evict(new_engine_name: str):
         log.warning(f"VRAM tight: ~{used}GB used + ~{needed}GB needed > {_TOTAL_VRAM_GB}GB total")
 
 
-# Compatibility shims — will be removed after full migration
+# Compatibility shims — will be removed after full migration. They hold whatever
+# ANY session loaded last and must never decide which engine a request runs on
+# (that is _session_slot's job); nothing reads them for that any more.
 loaded_engine: Optional[HTREngine] = None
 loaded_engine_name: str = ""
 loaded_config: dict = {}
+
+# Slot the server loaded at startup from server_config.yaml. The only engine a
+# session without a slot of its own may use (interactive requests only).
+default_pool_key: Optional[str] = None
+
+
+def _session_slot(session: "UserSession", allow_default: bool = True) -> Optional[EngineSlot]:
+    """The session's own loaded slot, else the startup default slot, else None."""
+    if session.pool_key and session.pool_key in engine_pool:
+        return engine_pool[session.pool_key]
+    if allow_default and default_pool_key and default_pool_key in engine_pool:
+        return engine_pool[default_pool_key]
+    return None
+
+
+_SECRET_CONFIG_MARKERS = ("api_key", "apikey", "token", "secret", "password")
+
+
+def _public_config(config: dict) -> dict:
+    """Engine config without credentials, for responses."""
+    return {k: v for k, v in (config or {}).items()
+            if not any(m in k.lower() for m in _SECRET_CONFIG_MARKERS)}
 
 # Persistent upload storage (survives server restarts)
 UPLOAD_DIR = Path(__file__).parent / "uploads"
@@ -612,6 +636,8 @@ async def startup_event():
                     ref_count=0,  # No session owns it yet
                 )
                 engine_pool[pool_key] = slot
+                global default_pool_key
+                default_pool_key = pool_key
                 # Update compat shims
                 global loaded_engine, loaded_engine_name, loaded_config
                 loaded_engine = engine
@@ -1185,7 +1211,9 @@ def _activity_remove(entry_id: str) -> None:
 class TranscriptionJob:
     """One queued batch transcription (Phase B3). Runs against the owner's
     session state: the image must be uploaded and an engine loaded before
-    submitting; the job uses whatever engine the session has at run time."""
+    submitting. The job holds a reference on the session's slot from submit
+    until it ends and runs on exactly that slot, even if the session switches
+    models meanwhile; if the slot was evicted, the job fails."""
     job_id: str
     owner: str          # "key:<name>" or "session:<id>"
     display_name: str   # key user name or Gast-<sid8>
@@ -1204,6 +1232,10 @@ class TranscriptionJob:
     error: Optional[str] = None
     engine_name: str = ""
     cancel_evt: asyncio.Event = field(default_factory=asyncio.Event)
+    # The slot fixed at submit time (object, not only key: a slot evicted and
+    # reloaded under the same key is a different model instance)
+    pool_key: Optional[str] = None
+    slot: Optional[EngineSlot] = None
 
 
 jobs: Dict[str, TranscriptionJob] = {}
@@ -1245,8 +1277,17 @@ def _serialize_job(job: TranscriptionJob, include_results: bool = True) -> dict:
     return out
 
 
+async def _release_job_slot(job: TranscriptionJob) -> None:
+    """Drop the job's reference -- only on the very slot it took it on."""
+    async with pool_lock:
+        if job.slot is not None and engine_pool.get(job.pool_key) is job.slot:
+            _release_pool_reference(job.pool_key, reason="job finished")
+        job.slot = None
+
+
 async def _run_job(job: TranscriptionJob) -> None:
     if job.status == "cancelled":
+        await _release_job_slot(job)
         return
     job.status = "running"
     job.started = time.time()
@@ -1259,8 +1300,11 @@ async def _run_job(job: TranscriptionJob) -> None:
         if img_data is None:
             raise RuntimeError("Image no longer cached — re-upload and resubmit")
 
+        if job.slot is None or engine_pool.get(job.pool_key) is not job.slot:
+            raise RuntimeError("The model this job was submitted with is no longer loaded "
+                               "(evicted) — load it again and resubmit")
         slot, eff_engine, eff_config, eff_engine_name, _pool_key = _resolve_effective_engine(
-            session, job.params.engine_config_overrides,
+            session, job.params.engine_config_overrides, slot=job.slot,
         )
         job.engine_name = eff_engine_name
         _activity[job.job_id]["engine"] = eff_engine_name
@@ -1347,6 +1391,7 @@ async def _run_job(job: TranscriptionJob) -> None:
     finally:
         job.finished = time.time()
         _activity_remove(job.job_id)
+        await _release_job_slot(job)
 
 
 async def _job_worker() -> None:
@@ -1407,6 +1452,15 @@ async def create_job(request: Request, req: TranscribeRequest):
 
     job = TranscriptionJob(job_id=str(uuid.uuid4()), owner=owner, display_name=display,
                            session_id=session.session_id, params=req)
+    # Fix the model now: the session's own slot only. No fallback to the startup
+    # default or to another session's engine -- an API client gets exactly the
+    # model it loaded, or an error.
+    async with pool_lock:
+        slot = _session_slot(session, allow_default=False)
+        if slot is None:
+            raise HTTPException(400, "No engine loaded for this session — load a model first")
+        slot.ref_count += 1
+        job.pool_key, job.slot = slot.pool_key, slot
     jobs[job.job_id] = job
     job_queue.put_nowait(job)
     return {"job_id": job.job_id, "status": "queued", "queue_position": job_queue.qsize()}
@@ -1539,35 +1593,37 @@ async def get_config_schema(name: str):
 @app.get("/api/engine/status")
 async def engine_status(request: Request):
     session = _get_session(request)
-    if session.pool_key and session.pool_key in engine_pool:
-        slot = engine_pool[session.pool_key]
-        return {
-            "loaded": slot.engine.is_model_loaded(),
-            "engine_name": slot.engine_name,
-            "config": slot.config,
-            "pool_key": session.pool_key,
-        }
-    # Fallback: compat shim for tests / startup
+    slot = _session_slot(session)
+    if slot is None:
+        return {"loaded": False, "engine_name": "", "config": {}, "pool_key": None}
+    own = slot.pool_key == session.pool_key
     return {
-        "loaded": loaded_engine is not None and loaded_engine.is_model_loaded(),
-        "engine_name": loaded_engine_name,
-        "config": loaded_config,
-        "pool_key": None,
+        "loaded": slot.engine.is_model_loaded(),
+        "engine_name": slot.engine_name,
+        "config": _public_config(slot.config),
+        "pool_key": session.pool_key if own else None,
     }
 
 
 def _resolve_effective_engine(
     session: UserSession,
     engine_config_overrides: Optional[Dict[str, Any]] = None,
+    slot: Optional[EngineSlot] = None,
 ) -> tuple[Optional[EngineSlot], HTREngine, Dict[str, Any], str, Optional[str]]:
-    """Resolve the currently loaded engine and apply safe live overrides."""
-    if not session.pool_key or session.pool_key not in engine_pool:
-        if not loaded_engine or not loaded_engine.is_model_loaded():
-            raise HTTPException(400, "No engine loaded")
-    slot = engine_pool.get(session.pool_key) if session.pool_key else None
-    eff_engine = slot.engine if slot else loaded_engine
-    base_config = slot.config if slot else loaded_config
-    effective_pool_key = session.pool_key if slot else None
+    """Resolve the engine a request runs on and apply safe live overrides.
+
+    That is `slot` if given (a batch job's own slot), else the session's own
+    slot, else the startup default slot -- never another session's engine.
+    """
+    if slot is None:
+        slot = _session_slot(session)
+    if slot is None:
+        raise HTTPException(400, "No engine loaded for this session — load a model first")
+    eff_engine = slot.engine
+    base_config = slot.config
+    # The startup default is shared: requests that merely fall back to it do
+    # not take a reference on it (same as before).
+    effective_pool_key = slot.pool_key if slot.pool_key == session.pool_key else None
 
     reload_only_keys = {
         "api_key", "provider", "model", "model_path", "model_source",
@@ -1582,9 +1638,9 @@ def _resolve_effective_engine(
     else:
         eff_config = base_config
 
-    eff_engine_name = slot.engine_name if slot else loaded_engine_name
+    eff_engine_name = slot.engine_name
     if not eff_engine or not eff_engine.is_model_loaded():
-        raise HTTPException(400, "No engine loaded")
+        raise HTTPException(400, "No engine loaded for this session — load a model first")
 
     return slot, eff_engine, eff_config, eff_engine_name, effective_pool_key
 

@@ -130,11 +130,11 @@ def test_web_live_override_is_not_reload_only(monkeypatch):
         def is_model_loaded(self):
             return True
 
-    monkeypatch.setattr(srv, "loaded_engine", _Loaded())
-    monkeypatch.setattr(srv, "loaded_config", {"no_repeat_ngram_size": 0})
-    monkeypatch.setattr(srv, "loaded_engine_name", "TrOCR")
+    slot = srv.EngineSlot(engine=_Loaded(), engine_name="TrOCR",
+                          config={"no_repeat_ngram_size": 0}, pool_key="trocr-slot")
+    monkeypatch.setattr(srv, "engine_pool", {"trocr-slot": slot})
     _slot, _eng, cfg, _name, _key = srv._resolve_effective_engine(
-        SimpleNamespace(pool_key=None), {"no_repeat_ngram_size": 3})
+        SimpleNamespace(pool_key="trocr-slot"), {"no_repeat_ngram_size": 3})
     assert cfg["no_repeat_ngram_size"] == 3
 
 
