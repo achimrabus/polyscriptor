@@ -3153,13 +3153,22 @@ async def gpu_status():
         if not torch.cuda.is_available():
             return {"available": False, "gpus": []}
 
-        # pynvml (nvidia-ml-py) for utilization %; graceful fallback if missing
+        # pynvml (nvidia-ml-py) for utilization %; graceful fallback if missing.
+        # NVML numbers GPUs physically and ignores CUDA_VISIBLE_DEVICES, torch
+        # numbers only the visible ones -> match torch index i to its NVML handle
+        # by UUID; fall back to the same index if the UUID is unavailable.
         nvml_utils: dict[int, dict] = {}
         try:
             import pynvml
             pynvml.nvmlInit()
-            for _i in range(pynvml.nvmlDeviceGetCount()):
-                h = pynvml.nvmlDeviceGetHandleByIndex(_i)
+            for _i in range(torch.cuda.device_count()):
+                try:
+                    uuid = str(torch.cuda.get_device_properties(_i).uuid)
+                    if not uuid.startswith("GPU-"):
+                        uuid = "GPU-" + uuid
+                    h = pynvml.nvmlDeviceGetHandleByUUID(uuid)
+                except Exception:
+                    h = pynvml.nvmlDeviceGetHandleByIndex(_i)
                 u = pynvml.nvmlDeviceGetUtilizationRates(h)
                 nvml_utils[_i] = {"gpu_pct": u.gpu, "mem_pct": u.memory}
         except Exception:
