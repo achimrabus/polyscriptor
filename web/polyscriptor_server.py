@@ -19,6 +19,8 @@ import importlib
 import json
 import logging
 import os
+import re
+import subprocess
 import sys
 import time
 import uuid
@@ -106,6 +108,10 @@ class EngineSlot:
     ref_count: int = 0
     last_used: float = field(default_factory=time.time)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Opaque per-load identity for job records: unlike pool_key it reveals no
+    # paths, and a reload under the same pool_key gets a new id.
+    slot_id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
+    loaded_at: float = field(default_factory=time.time)
 
 engine_pool: Dict[str, EngineSlot] = {}
 pool_lock = asyncio.Lock()
@@ -269,6 +275,43 @@ def _public_config(config: dict) -> dict:
     """Engine config without credentials, for responses."""
     return {k: v for k, v in (config or {}).items()
             if not any(m in k.lower() for m in _SECRET_CONFIG_MARKERS)}
+
+
+def _record_config(config: dict) -> dict:
+    """Config for a job record: no credentials, and absolute local paths cut
+    to their last two parts (model folder + file), so the record names the
+    model without exposing the server's directory layout."""
+    out = {}
+    for k, v in _public_config(config).items():
+        if isinstance(v, str) and (v.startswith(("/", "~")) or re.match(r"^[A-Za-z]:[\\/]", v)):
+            v = "/".join(Path(v.replace("\\", "/")).parts[-2:])
+        out[k] = v
+    return out
+
+
+def _model_record(slot: "EngineSlot", config: dict) -> dict:
+    return {"slot_id": slot.slot_id, "engine": slot.engine_name,
+            "config": _record_config(config), "loaded_at": slot.loaded_at}
+
+
+def _git_version() -> dict:
+    """Revision of the code this process runs (read once at import)."""
+    repo = Path(__file__).resolve().parents[1]
+    try:
+        rev = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=12", "HEAD"],
+                             capture_output=True, text=True, timeout=5)
+        dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain",
+                                "--untracked-files=no"],
+                               capture_output=True, text=True, timeout=5)
+        if rev.returncode == 0:
+            return {"git_revision": rev.stdout.strip(),
+                    "git_dirty": bool(dirty.stdout.strip()) if dirty.returncode == 0 else None}
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {"git_revision": None, "git_dirty": None}
+
+
+SERVER_VERSION = _git_version()
 
 # Persistent upload storage (survives server restarts)
 UPLOAD_DIR = Path(__file__).parent / "uploads"
@@ -1236,6 +1279,10 @@ class TranscriptionJob:
     # reloaded under the same key is a different model instance)
     pool_key: Optional[str] = None
     slot: Optional[EngineSlot] = None
+    # Provenance for the record: what was read (set at submit) and which model
+    # read it (set when the run resolves its slot)
+    image: Optional[dict] = None
+    model: Optional[dict] = None
 
 
 jobs: Dict[str, TranscriptionJob] = {}
@@ -1269,6 +1316,9 @@ def _serialize_job(job: TranscriptionJob, include_results: bool = True) -> dict:
         "progress": {"current": job.current, "total": job.total},
         "engine": job.engine_name,
         "error": job.error,
+        "model": job.model,
+        "image": job.image,
+        "server": SERVER_VERSION,
     }
     if job.segmentation is not None:
         out["segmentation"] = job.segmentation
@@ -1307,6 +1357,7 @@ async def _run_job(job: TranscriptionJob) -> None:
             session, job.params.engine_config_overrides, slot=job.slot,
         )
         job.engine_name = eff_engine_name
+        job.model = _model_record(slot, eff_config)
         _activity[job.job_id]["engine"] = eff_engine_name
 
         _import_segmenters()
@@ -1368,12 +1419,16 @@ async def _run_job(job: TranscriptionJob) -> None:
                 confidence = float(result.confidence)
                 if confidence > 1:
                     confidence = confidence / 100.0
+            metadata = getattr(result, "metadata", None) or {}
             results.append({
                 "index": i,
                 "text": text,
                 "confidence": confidence,
                 "bbox": list(line.bbox),
                 "region": line_regions[i] if i < len(line_regions) else 0,
+                # Set when the engine could not read the line (text is then
+                # empty or a placeholder), None for a line it did read
+                "error": metadata.get("error"),
             })
             job.current = i + 1
             _activity_update(job.job_id, i + 1, len(lines))
@@ -1461,9 +1516,14 @@ async def create_job(request: Request, req: TranscribeRequest):
             raise HTTPException(400, "No engine loaded for this session — load a model first")
         slot.ref_count += 1
         job.pool_key, job.slot = slot.pool_key, slot
+    img = session.image_cache[req.image_id]
+    job.image = {"image_id": req.image_id, "filename": img.get("filename"),
+                 "sha256": img.get("sha256"), "page": img.get("page"),
+                 "width": img.get("width"), "height": img.get("height")}
     jobs[job.job_id] = job
     job_queue.put_nowait(job)
-    return {"job_id": job.job_id, "status": "queued", "queue_position": job_queue.qsize()}
+    return {"job_id": job.job_id, "status": "queued", "queue_position": job_queue.qsize(),
+            "slot_id": slot.slot_id, "engine": slot.engine_name}
 
 
 def _get_owned_job(request: Request, job_id: str) -> TranscriptionJob:
@@ -1590,18 +1650,26 @@ async def get_config_schema(name: str):
     return schema
 
 
+@app.get("/api/version")
+async def server_version():
+    """Git revision of the running code (git_dirty: tracked files differ from it)."""
+    return SERVER_VERSION
+
+
 @app.get("/api/engine/status")
 async def engine_status(request: Request):
     session = _get_session(request)
     slot = _session_slot(session)
     if slot is None:
-        return {"loaded": False, "engine_name": "", "config": {}, "pool_key": None}
+        return {"loaded": False, "engine_name": "", "config": {}, "pool_key": None,
+                "slot_id": None}
     own = slot.pool_key == session.pool_key
     return {
         "loaded": slot.engine.is_model_loaded(),
         "engine_name": slot.engine_name,
         "config": _public_config(slot.config),
         "pool_key": session.pool_key if own else None,
+        "slot_id": slot.slot_id,
     }
 
 
@@ -1952,10 +2020,16 @@ async def unload_engine(request: Request):
     return {"success": True}
 
 
-def _register_image(session: UserSession, pil_image: Image.Image, filename: str, save_path: Path) -> str:
-    """Store a PIL image in the session's cache and return its image_id."""
+def _register_image(session: UserSession, pil_image: Image.Image, filename: str, save_path: Path,
+                    sha256: Optional[str] = None, page: Optional[int] = None) -> str:
+    """Store a PIL image in the session's cache and return its image_id.
+
+    sha256 is that of the bytes the client uploaded (for a PDF page: of the
+    PDF, with the 1-based page number)."""
     image_id = str(uuid.uuid4())
     session.image_cache[image_id] = {
+        "sha256": sha256,
+        "page": page,
         "path": save_path,
         "xml_path": None,
         "pil_image": pil_image,
@@ -2173,6 +2247,7 @@ async def upload_image(
     content = await file.read()
     if len(content) > 200 * 1024 * 1024:
         raise HTTPException(400, "File too large (max 200MB)")
+    content_sha256 = hashlib.sha256(content).hexdigest()
 
     # ── PDF: render each page as a separate image ──────────────────────────
     if is_pdf:
@@ -2192,13 +2267,15 @@ async def upload_image(
                     page_filename = f"{stem}_page{i+1:03d}.png"
                     save_path = UPLOAD_DIR / f"{uuid.uuid4()}.png"
                     pil_page.save(save_path)
-                    pid = _register_image(sess, pil_page, page_filename, save_path)
+                    pid = _register_image(sess, pil_page, page_filename, save_path,
+                                          sha256=content_sha256, page=i + 1)
                     results.append({
                         "image_id": pid,
                         "filename": page_filename,
                         "width": pil_page.width,
                         "height": pil_page.height,
                         "page": i + 1,
+                        "source_sha256": content_sha256,
                     })
                 doc.close()
                 return results
@@ -2252,12 +2329,13 @@ async def upload_image(
         save_path.unlink(missing_ok=True)
         raise HTTPException(400, f"Invalid image: {e}")
 
-    image_id = _register_image(session, pil_image, filename, save_path)
+    image_id = _register_image(session, pil_image, filename, save_path, sha256=content_sha256)
     return {
         "image_id": image_id,
         "width": pil_image.width,
         "height": pil_image.height,
         "filename": filename,
+        "image_sha256": content_sha256,
     }
 
 

@@ -328,8 +328,10 @@ class PyLaiaInference:
             image: PIL Image of text line
 
         Returns:
-            Tuple of (transcription_text, confidence_score)
+            Tuple of (transcription_text, confidence_score). On failure ("", 0.0)
+            and the reason in self.last_error (None after a successful read).
         """
+        self.last_error = None
         try:
             # Preprocess
             img_tensor = self.preprocess_image(image).to(self.device)
@@ -347,6 +349,7 @@ class PyLaiaInference:
             logger.error(f"Error during PyLaia inference: {e}")
             import traceback
             traceback.print_exc()
+            self.last_error = f"{type(e).__name__}: {e}"
             return "", 0.0
 
 

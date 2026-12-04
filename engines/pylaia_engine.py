@@ -396,11 +396,8 @@ class PyLaiaEngine(HTREngine):
 
             # PyLaiaInferenceWSL uses transcribe() which returns (text, confidence) tuple
             # Use LM version if available (not yet implemented for WSL)
-            if self.model_lm is not None:
-                # PyLaiaInferenceLM might have different method
-                result = self.model_lm.transcribe(pil_image)
-            else:
-                result = self.model.transcribe(pil_image)
+            model = self.model_lm if self.model_lm is not None else self.model
+            result = model.transcribe(pil_image)
 
             # Result is a tuple: (text, confidence)
             if isinstance(result, tuple):
@@ -410,17 +407,24 @@ class PyLaiaEngine(HTREngine):
                 text = result.get("text", "")
                 confidence = result.get("confidence", 1.0)
 
+            metadata = {"model": "pylaia"}
+            # The inference swallows its exceptions and returns ("", 0.0); its
+            # last_error tells a failed line from a blank one
+            error = getattr(model, "last_error", None)
+            if error:
+                metadata["error"] = error
             return TranscriptionResult(
                 text=text,
                 confidence=confidence,
-                metadata={"model": "pylaia"}
+                metadata=metadata
             )
 
         except Exception as e:
             import traceback
             print(f"Error in PyLaia transcription: {e}")
             print(traceback.format_exc())
-            return TranscriptionResult(text=f"[Error: {e}]", confidence=0.0)
+            return TranscriptionResult(text=f"[Error: {e}]", confidence=0.0,
+                                       metadata={"model": "pylaia", "error": f"{type(e).__name__}: {e}"})
 
     def get_capabilities(self) -> Dict[str, bool]:
         """PyLaia capabilities."""
