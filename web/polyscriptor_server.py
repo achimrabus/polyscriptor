@@ -315,7 +315,33 @@ SERVER_VERSION = _git_version()
 
 # Persistent upload storage (survives server restarts)
 UPLOAD_DIR = Path(__file__).parent / "uploads"
-UPLOAD_DIR.mkdir(exist_ok=True)
+
+
+def _ensure_private_dir(d: Path) -> None:
+    """Create d readable by the server's own user only, and tighten a directory
+    (and files in it) left over from earlier runs with looser permissions."""
+    d.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)
+    for f in d.iterdir():
+        if f.is_file():
+            try:
+                os.chmod(f, 0o600)
+            except OSError:
+                pass
+
+
+def _create_private(path: Path) -> Path:
+    """Create an empty owner-only file; writing to it later keeps the mode."""
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
+    os.chmod(path, 0o600)  # in case the file existed with another mode
+    return path
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    _create_private(path).write_bytes(data)
+
+
+_ensure_private_dir(UPLOAD_DIR)
 
 # Upload TTL: 24 hours
 _UPLOAD_TTL_SECONDS = 86400
@@ -1562,11 +1588,42 @@ async def get_job(request: Request, job_id: str):
     return _serialize_job(_get_owned_job(request, job_id))
 
 
+def _remove_job_image(job: TranscriptionJob) -> bool:
+    """Delete the page a finished job read: its upload file, its PAGE XML and
+    its decoded copy in the session cache. Kept while another queued or
+    running job of the same session still needs it. Returns True if removed."""
+    if not job.image:
+        return False
+    image_id = job.image.get("image_id")
+    still_needed = any(
+        other is not job and other.session_id == job.session_id
+        and other.status in ("queued", "running")
+        and (other.image or {}).get("image_id") == image_id
+        for other in jobs.values()
+    )
+    session = sessions.get(job.session_id)
+    if still_needed or session is None:
+        return False
+    img_data = session.image_cache.pop(image_id, None)
+    if img_data is None:
+        return False
+    for key in ("path", "xml_path"):
+        if img_data.get(key):
+            Path(img_data[key]).unlink(missing_ok=True)
+    _prune_stale_comparison_pool_references(session)
+    return True
+
+
 @app.delete("/api/v1/jobs/{job_id}")
 async def cancel_job(request: Request, job_id: str):
+    """Cancel a queued or running job. For a job that has ended, delete its
+    record and the page it read (upload file, PAGE XML, cached image)."""
     job = _get_owned_job(request, job_id)
     if job.status in ("done", "error", "cancelled"):
-        return {"job_id": job.job_id, "status": job.status}
+        image_removed = _remove_job_image(job)
+        jobs.pop(job.job_id, None)
+        return {"job_id": job.job_id, "status": job.status,
+                "deleted": True, "image_removed": image_removed}
     job.cancel_evt.set()
     if job.status == "queued":
         job.status = "cancelled"
@@ -2265,7 +2322,7 @@ async def upload_image(
                     pix = page.get_pixmap(matrix=mat, colorspace=_fitz.csRGB)
                     pil_page = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
                     page_filename = f"{stem}_page{i+1:03d}.png"
-                    save_path = UPLOAD_DIR / f"{uuid.uuid4()}.png"
+                    save_path = _create_private(UPLOAD_DIR / f"{uuid.uuid4()}.png")
                     pil_page.save(save_path)
                     pid = _register_image(sess, pil_page, page_filename, save_path,
                                           sha256=content_sha256, page=i + 1)
@@ -2299,7 +2356,7 @@ async def upload_image(
 
     ext = Path(filename).suffix or ".jpg"
     save_path = UPLOAD_DIR / f"{uuid.uuid4()}{ext}"
-    save_path.write_bytes(content)
+    _write_private(save_path, content)
 
     try:
         pil_image = Image.open(save_path)
@@ -2349,7 +2406,7 @@ async def upload_xml(request: Request, image_id: str, file: UploadFile = File(..
     if len(content) > 10 * 1024 * 1024:
         raise HTTPException(400, "XML too large (max 10MB)")
     xml_path = UPLOAD_DIR / f"{image_id}.xml"
-    xml_path.write_bytes(content)
+    _write_private(xml_path, content)
     session.image_cache[image_id]["xml_path"] = xml_path
     return {"success": True, "filename": file.filename}
 
