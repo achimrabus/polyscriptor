@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 import numpy as np
 
-from htr_engine_base import HTREngine, TranscriptionResult
+from htr_engine_base import HTREngine, TranscriptionResult, hf_model_files
 
 try:
     from PyQt6.QtWidgets import (
@@ -366,6 +366,12 @@ class TrOCREngine(HTREngine):
     def is_model_loaded(self) -> bool:
         """Check if model is loaded."""
         return self.model is not None
+
+    def get_model_files(self):
+        """Weights and model config of the checkpoint directory or the cached
+        Hub snapshot (the processor/tokenizer files are not included)."""
+        path = getattr(self, "_current_model_path", None)
+        return hf_model_files(path) if self.model is not None and path else None
 
     def transcribe_line(self, image: np.ndarray, config: Optional[Dict[str, Any]] = None) -> TranscriptionResult:
         """Transcribe a line image with TrOCR."""

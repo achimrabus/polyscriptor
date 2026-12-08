@@ -308,6 +308,7 @@ class KrakenEngine(HTREngine):
             vgsl_model = vgsl.TorchVGSLModel.load_model(model_path)
             from kraken.lib.models import TorchSeqRecognizer
             self.model = TorchSeqRecognizer(vgsl_model, device='cpu')
+            self._model_file = str(model_path)
             print(f"Kraken model loaded from: {model_path}")
             return True
 
@@ -380,6 +381,11 @@ class KrakenEngine(HTREngine):
     def is_model_loaded(self) -> bool:
         """Check if model is loaded."""
         return self.model is not None
+
+    def get_model_files(self):
+        """The .mlmodel file the recognizer was read from."""
+        f = getattr(self, "_model_file", None)
+        return [f] if self.model is not None and f else None
 
     def transcribe_line(self, image: np.ndarray, config: Optional[Dict[str, Any]] = None) -> TranscriptionResult:
         """Transcribe a line image with Kraken."""

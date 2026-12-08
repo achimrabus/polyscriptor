@@ -30,6 +30,26 @@ _runtime_profile = None
 _runtime_profile_loaded = False
 
 
+def hf_model_files(model_path: str) -> Optional[List[str]]:
+    """Weight and config files of a transformers model directory or of a
+    HuggingFace Hub model already in the local cache (no download). Weights
+    are the safetensors files if there are any, as transformers prefers them,
+    otherwise the PyTorch .bin files. None if nothing is found."""
+    from pathlib import Path
+    d = Path(model_path)
+    if not d.is_dir():
+        try:
+            from huggingface_hub import snapshot_download
+            d = Path(snapshot_download(model_path, local_files_only=True))
+        except Exception:
+            return None
+    weights = sorted(d.glob("*.safetensors")) or sorted(d.glob("pytorch_model*.bin"))
+    if not weights:
+        return None
+    extra = [d / n for n in ("config.json", "generation_config.json") if (d / n).is_file()]
+    return [str(p) for p in weights + extra]
+
+
 def load_runtime_profile():
     """Return the optional deployment-profile module named by POLYSCRIPTOR_PROFILE.
 
@@ -165,6 +185,16 @@ class HTREngine(ABC):
         Called when switching to a different engine or closing the application.
         """
         pass
+
+    def get_model_files(self) -> Optional[List[str]]:
+        """Local files the loaded model was read from (weights, symbol table,
+        model config), for provenance hashing by the web server.
+
+        Returns:
+            List of file paths, or None if the engine cannot name them
+            (hosted engines, nothing loaded). Default: None.
+        """
+        return None
 
     @abstractmethod
     def is_model_loaded(self) -> bool:

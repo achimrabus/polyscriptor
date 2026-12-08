@@ -112,6 +112,10 @@ class EngineSlot:
     # paths, and a reload under the same pool_key gets a new id.
     slot_id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
     loaded_at: float = field(default_factory=time.time)
+    # Hash of the files the engine says it read at load (see _checkpoint_record);
+    # None if the engine cannot name them (hosted engines, ...)
+    checkpoint_sha256: Optional[str] = None
+    checkpoint_files: Optional[List[dict]] = None
 
 engine_pool: Dict[str, EngineSlot] = {}
 pool_lock = asyncio.Lock()
@@ -291,7 +295,57 @@ def _record_config(config: dict) -> dict:
 
 def _model_record(slot: "EngineSlot", config: dict) -> dict:
     return {"slot_id": slot.slot_id, "engine": slot.engine_name,
-            "config": _record_config(config), "loaded_at": slot.loaded_at}
+            "config": _record_config(config), "loaded_at": slot.loaded_at,
+            "checkpoint_sha256": slot.checkpoint_sha256,
+            "checkpoint_files": slot.checkpoint_files}
+
+
+# (resolved path, inode, size, mtime_ns) -> sha256: reloading an unchanged model does
+# not hash gigabytes again
+_file_hash_cache: Dict[tuple, str] = {}
+
+
+def _file_sha256(path: Path) -> str:
+    real = path.resolve()
+    st = real.stat()
+    key = (str(real), st.st_ino, st.st_size, st.st_mtime_ns)
+    if key in _file_hash_cache:
+        return _file_hash_cache[key]
+    h = hashlib.sha256()
+    with open(real, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    # A file rewritten within one timestamp tick keeps size and mtime; like
+    # git's "racily clean" rule, only cache files that were not just written.
+    if time.time() - st.st_mtime > 2:
+        _file_hash_cache[key] = digest
+    return digest
+
+
+def _checkpoint_record(engine: Any) -> tuple:
+    """(checkpoint_sha256, checkpoint_files) for the files the engine says it
+    loaded (HTREngine.get_model_files). Each file is named by its last two path
+    parts (a symlink, e.g. in the HF cache, by its own name, hashed by its
+    target). checkpoint_sha256 is the SHA-256 of the sorted per-file hex
+    digests joined by newlines, so a client can recompute it from its own
+    copies. (None, None) if the engine names no files or one is missing."""
+    try:
+        names = engine.get_model_files() if hasattr(engine, "get_model_files") else None
+        if not names:
+            return None, None
+        files = []
+        for name in names:
+            p = Path(name)
+            if not p.is_file():
+                log.warning(f"Checkpoint hash skipped: {p.name} is not a file")
+                return None, None
+            files.append({"file": "/".join(p.parts[-2:]), "sha256": _file_sha256(p)})
+    except Exception as e:
+        log.warning(f"Checkpoint hash failed: {e}")
+        return None, None
+    combined = hashlib.sha256("\n".join(sorted(f["sha256"] for f in files)).encode()).hexdigest()
+    return combined, files
 
 
 def _git_version() -> dict:
@@ -699,10 +753,12 @@ async def startup_event():
             ok = await asyncio.to_thread(engine.load_model, engine_config)
             if ok:
                 pool_key = _make_pool_key(engine_name, engine_config)
+                ck_sha, ck_files = await asyncio.to_thread(_checkpoint_record, engine)
                 slot = EngineSlot(
                     engine=engine, engine_name=engine_name,
                     config=engine_config, pool_key=pool_key,
                     ref_count=0,  # No session owns it yet
+                    checkpoint_sha256=ck_sha, checkpoint_files=ck_files,
                 )
                 engine_pool[pool_key] = slot
                 global default_pool_key
@@ -1204,6 +1260,13 @@ class TranscribeRequest(BaseModel):
     engine_config_overrides: Dict[str, Any] = {}  # live form values merged into stored config at transcription time
 
 
+class JobRequest(TranscribeRequest):
+    """POST /api/v1/jobs: a transcription plus optional guards. With either
+    set, the job is refused (409) unless the session's slot at submit matches."""
+    expected_slot: Optional[str] = None
+    expected_checkpoint_sha256: Optional[str] = None
+
+
 class CompareRunRequest(BaseModel):
     image_id: str
     engine_config_overrides: Dict[str, Any] = {}
@@ -1500,8 +1563,22 @@ def _cleanup_finished_jobs() -> int:
 # Routes
 # ---------------------------------------------------------------------------
 
+def _check_job_expectations(req: JobRequest, slot: EngineSlot) -> None:
+    """Refuse a job whose caller asked for another model than the one loaded."""
+    if req.expected_slot is not None and req.expected_slot != slot.slot_id:
+        raise HTTPException(409, f"expected_slot {req.expected_slot} does not match the "
+                                 f"loaded slot {slot.slot_id}")
+    if req.expected_checkpoint_sha256 is not None:
+        if slot.checkpoint_sha256 is None:
+            raise HTTPException(409, "expected_checkpoint_sha256 given, but the loaded model "
+                                     "has no checkpoint hash (engine names no files)")
+        if req.expected_checkpoint_sha256.strip().lower() != slot.checkpoint_sha256:
+            raise HTTPException(409, f"expected_checkpoint_sha256 does not match the loaded "
+                                     f"model ({slot.checkpoint_sha256})")
+
+
 @app.post("/api/v1/jobs", status_code=202)
-async def create_job(request: Request, req: TranscribeRequest):
+async def create_job(request: Request, req: JobRequest):
     """Queue a batch transcription (Phase B3). Same session workflow as
     /api/transcribe (upload image + load engine first), but returns 202 with a
     job id for polling instead of holding an SSE stream open. Queued jobs run
@@ -1540,6 +1617,7 @@ async def create_job(request: Request, req: TranscribeRequest):
         slot = _session_slot(session, allow_default=False)
         if slot is None:
             raise HTTPException(400, "No engine loaded for this session — load a model first")
+        _check_job_expectations(req, slot)
         slot.ref_count += 1
         job.pool_key, job.slot = slot.pool_key, slot
     img = session.image_cache[req.image_id]
@@ -1719,7 +1797,7 @@ async def engine_status(request: Request):
     slot = _session_slot(session)
     if slot is None:
         return {"loaded": False, "engine_name": "", "config": {}, "pool_key": None,
-                "slot_id": None}
+                "slot_id": None, "checkpoint_sha256": None, "checkpoint_files": None}
     own = slot.pool_key == session.pool_key
     return {
         "loaded": slot.engine.is_model_loaded(),
@@ -1727,6 +1805,8 @@ async def engine_status(request: Request):
         "config": _public_config(slot.config),
         "pool_key": session.pool_key if own else None,
         "slot_id": slot.slot_id,
+        "checkpoint_sha256": slot.checkpoint_sha256,
+        "checkpoint_files": slot.checkpoint_files,
     }
 
 
@@ -1979,7 +2059,8 @@ async def load_engine(request: Request, req: EngineLoadRequest):
             loaded_config = slot.config
             log.info(f"Pool hit: reusing '{pool_key}' (ref_count={slot.ref_count})")
             return {"success": True, "load_time_s": 0.0,
-                    "engine_name": req.engine_name, "reused": True, "pool_key": pool_key}
+                    "engine_name": req.engine_name, "reused": True, "pool_key": pool_key,
+                    "slot_id": slot.slot_id, "checkpoint_sha256": slot.checkpoint_sha256}
 
         # Need new slot — evict if VRAM tight
         await _maybe_evict(req.engine_name)
@@ -1996,6 +2077,7 @@ async def load_engine(request: Request, req: EngineLoadRequest):
     if not success:
         raise HTTPException(500, "Failed to load model")
 
+    ck_sha, ck_files = await asyncio.to_thread(_checkpoint_record, engine)
     slot = EngineSlot(
         engine=engine,
         engine_name=req.engine_name,
@@ -2003,6 +2085,8 @@ async def load_engine(request: Request, req: EngineLoadRequest):
         pool_key=pool_key,
         ref_count=1,
         last_used=time.time(),
+        checkpoint_sha256=ck_sha,
+        checkpoint_files=ck_files,
     )
 
     async with pool_lock:
@@ -2023,7 +2107,8 @@ async def load_engine(request: Request, req: EngineLoadRequest):
 
     log.info(f"Pool miss: loaded '{pool_key}' in {elapsed:.1f}s (pool size={len(engine_pool)})")
     return {"success": True, "load_time_s": round(elapsed, 2),
-            "engine_name": req.engine_name, "reused": False, "pool_key": pool_key}
+            "engine_name": req.engine_name, "reused": False, "pool_key": pool_key,
+            "slot_id": slot.slot_id, "checkpoint_sha256": slot.checkpoint_sha256}
 
 
 @app.get("/api/keys")

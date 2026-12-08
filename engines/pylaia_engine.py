@@ -377,6 +377,16 @@ class PyLaiaEngine(HTREngine):
         """Check if model is loaded."""
         return self.model is not None or self.model_lm is not None
 
+    def get_model_files(self):
+        """Checkpoint and symbol table as actually resolved by the reader."""
+        if self.model is not None:
+            return [str(self.model.checkpoint_path), str(self.model.syms_path)]
+        if self.model_lm is not None:
+            files = [getattr(self.model_lm, a, None) for a in ("checkpoint_path", "model_path", "lm_path")]
+            files = [str(f) for f in files if f]
+            return files or None
+        return None
+
     def transcribe_line(self, image: np.ndarray, config: Optional[Dict[str, Any]] = None) -> TranscriptionResult:
         """Transcribe a line image with PyLaia."""
         if not self.is_model_loaded():
