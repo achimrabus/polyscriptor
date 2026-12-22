@@ -3,6 +3,7 @@
  */
 
 import { state, emit, on, api, saveEngineConfig, loadSavedEngineName, loadSavedEngineConfig, toast } from '../app.js';
+import { findCatalogEntry } from './catalog-utils.js';
 
 const $ = id => document.getElementById(id);
 
@@ -25,10 +26,23 @@ function _hasBrowserKey(slot) {
     return !!_loadBrowserKey(slot);
 }
 
-export function initEnginePanel() {
-    loadEngines();
+// Catalog (set by the material card) and the schema of the engine shown in the form
+let _catalog = [];
+let _schema = null;
+let _enginesReady = Promise.resolve();
+let _selectGen = 0;                   // newest onEngineSelected call; older ones stop after their await
+let _loadChain = Promise.resolve();   // model loads run one after another
+const LS_DETAILS_OPEN = 'polyscriptor_engine_details_open';
 
-    $('engine-select').addEventListener('change', onEngineSelected);
+export function initEnginePanel() {
+    _enginesReady = loadEngines();
+    initEngineDetails();
+
+    $('engine-select').addEventListener('change', () => selectEngine($('engine-select').value));
+    const notifyChange = () => emit('engine-config-changed');
+    $('config-form').addEventListener('change', notifyChange);
+    $('config-form').addEventListener('input', notifyChange);
+    on('engine-config-changed', updateCatalogHint);
     $('btn-load-model').addEventListener('click', onLoadModel);
     $('btn-transcribe').addEventListener('click', onTranscribe);
     $('btn-segment').addEventListener('click', onSegment);
@@ -120,13 +134,126 @@ async function loadEngines() {
             if (fallback) select.value = fallback;
         }
         select.disabled = false;
-        onEngineSelected();
+        await onEngineSelected();
     } catch (err) {
         $('engine-description').textContent = `Error loading engines: ${err.message}`;
     }
 }
 
-async function onEngineSelected() {
+/** Collapsible "Engine, model and parameters"; open state remembered per browser. */
+function initEngineDetails() {
+    const details = $('engine-details');
+    if (!details) return;
+    let stored = null;
+    try { stored = localStorage.getItem(LS_DETAILS_OPEN); } catch (_) { /* storage blocked */ }
+    details.open = stored === null ? !!loadSavedEngineName() : stored === '1';
+    details.addEventListener('toggle', () => {
+        try { localStorage.setItem(LS_DETAILS_OPEN, details.open ? '1' : '0'); } catch (_) { /* ignore */ }
+    });
+}
+
+/** What the details currently hold: engine name and form config. */
+export function currentSelection() {
+    return { engine: $('engine-select').value, config: collectConfig() };
+}
+
+/** Catalog entries for the "not in catalog" hint. */
+export function setCatalog(models) {
+    _catalog = Array.isArray(models) ? models : [];
+    updateCatalogHint();
+}
+
+function updateCatalogHint() {
+    const hint = $('catalog-hint');
+    if (!hint) return;
+    const name = $('engine-select').value;
+    const known = !_catalog.length || !state.currentEngine || findCatalogEntry(_catalog, name, collectConfig());
+    hint.textContent = known ? '' : 'not in catalog';
+}
+
+/** Select an engine and build its form; autoLoad=false skips loading a saved config. */
+export async function selectEngine(name, { autoLoad = true } = {}) {
+    $('engine-select').value = name;
+    await onEngineSelected({ autoLoad });
+}
+
+/**
+ * Put a catalog entry into the form (engine, config values, line crop) and load it.
+ * Returns {loaded, reason?}; reason "option" = a value is not offered here,
+ * "dynamic" = the engine needs a live model list (API key) before loading.
+ */
+export async function applyCatalogEntry(entry) {
+    await _enginesReady;
+    await _loadChain;   // a startup auto-load finishes before the form is rebuilt
+    if (!state.engines.find(e => e.name === entry.engine && e.available)) {
+        toast(`${entry.engine} is not available on this server`, 'error');
+        return { loaded: false, reason: 'engine' };
+    }
+    // Check every value against the engine's schema before touching the form,
+    // so a failed apply leaves the current engine and its settings as they were.
+    let schema;
+    try {
+        schema = await (await api(`/api/engine/${encodeURIComponent(entry.engine)}/config-schema`)).json();
+    } catch (err) {
+        toast(`Could not read the settings of ${entry.engine}: ${err.message}`, 'error');
+        return { loaded: false, reason: 'option' };
+    }
+    const problem = _entryProblem(entry, schema);
+    if (problem) {
+        const details = $('engine-details');
+        if (details) details.open = true;
+        toast(problem, 'error');
+        return { loaded: false, reason: 'option' };
+    }
+    await selectEngine(entry.engine, { autoLoad: false });
+    for (const [key, value] of Object.entries(entry.config || {})) {
+        const el = $(`cfg-${key}`);
+        if (!el) {
+            toast(`${key}: not a setting of ${entry.engine}`, 'error');
+            return { loaded: false, reason: 'option' };
+        }
+        if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === String(value))) {
+            const label = el.closest('.config-field')?.querySelector('label')?.textContent || key;
+            toast(`${label}: '${value}' is not available on this server`, 'error');
+            return { loaded: false, reason: 'option' };
+        }
+        if (el.type === 'checkbox') el.checked = !!value;
+        else el.value = String(value);
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    // auto: the server takes the crop from the catalog entry of whatever model is loaded,
+    // so a model changed by hand later does not inherit this entry's crop
+    const crop = $('cfg-line_crop');
+    if (crop) crop.value = 'auto';
+    emit('engine-config-changed');
+    if (_schema?.fields?.some(f => f.dynamic)) {
+        const details = $('engine-details');
+        if (details) details.open = true;
+        toast('Add API key and model, then Load Model', 'info');
+        return { loaded: false, reason: 'dynamic' };
+    }
+    await onLoadModel();
+    return { loaded: !!state.engineLoaded };
+}
+
+/** Why the entry cannot be applied with this schema, or '' when it can. */
+function _entryProblem(entry, schema) {
+    const fields = schema?.fields || [];
+    for (const [key, value] of Object.entries(entry.config || {})) {
+        const field = fields.find(f => f.key === key);
+        if (!field) {
+            if (fields.some(f => f.custom_key === key)) continue;   // free-text companion of a select
+            return `${key}: not a setting of ${entry.engine}`;
+        }
+        if (field.type !== 'select' || field.dynamic || !Array.isArray(field.options) || !field.options.length) continue;
+        const values = field.options.map(o => (o && typeof o === 'object' ? o.value : o)).map(String);
+        if (!values.includes(String(value))) return `${field.label || key}: '${value}' is not available on this server`;
+    }
+    return '';
+}
+
+async function onEngineSelected({ autoLoad = true } = {}) {
+    const gen = ++_selectGen;
     const name = $('engine-select').value;
     const eng = state.engines.find(e => e.name === name);
     state.currentEngine = eng;
@@ -150,6 +277,8 @@ async function onEngineSelected() {
     try {
         const resp = await api(`/api/engine/${encodeURIComponent(name)}/config-schema`);
         const schema = await resp.json();
+        if (gen !== _selectGen) return;   // a newer selection owns the form
+        _schema = schema;
 
         for (const field of schema.fields || []) {
             configForm.appendChild(createField(field));
@@ -231,7 +360,8 @@ async function onEngineSelected() {
         // Auto-load model if this engine was previously configured.
         // Skip engines with dynamic model lists (need live fetch first — user loads manually).
         const hasDynamic = schema.fields?.some(f => f.dynamic);
-        if (savedCfg && !hasDynamic) {
+        emit('engine-config-changed');
+        if (savedCfg && !hasDynamic && autoLoad) {
             onLoadModel();
         }
     } catch (err) {
@@ -647,7 +777,14 @@ function _persistNewKeys(engineName) {
     }
 }
 
-async function onLoadModel() {
+/** Load the model in the form; loads are queued so two never run at once. */
+function onLoadModel() {
+    const run = _loadChain.then(_doLoadModel, _doLoadModel);
+    _loadChain = run.catch(() => {});
+    return run;
+}
+
+async function _doLoadModel() {
     const name = $('engine-select').value;
     _persistNewKeys(name);   // save any new keys to browser localStorage
     const config = collectConfig();

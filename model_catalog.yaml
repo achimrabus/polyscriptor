@@ -1,0 +1,192 @@
+# Curated model catalog for the material-first model selection.
+#
+# Order is priority: for a given material (script, kind, language) the first
+# fitting entry is the suggestion, the next two are alternatives. Generic
+# entries (scripts: ["*"]) must come last; they apply when nothing specific fits.
+#
+# Fields
+#   id         stable identifier (private catalog replaces entries by id)
+#   engine     exact engine registry name
+#   config     values the engine's config schema already understands
+#   label      short English description shown to users
+#   scripts    list of scripts; "*" = any script
+#   languages  empty = any language of that script
+#   kind       handwritten | printed | both
+#   crop       bbox | polygon: how the model's training lines were cut
+#              (see MODEL_CROP_CONVENTIONS.md; only a mismatch costs accuracy)
+#   note       free text: measured CER with its test set, peculiarities
+#
+# Private additions/overrides: model_catalog.private.yaml (not published).
+
+models:
+  - id: crnn-ctc-church-slavonic
+    engine: "CRNN-CTC (PyLaia-inspired)"
+    config: {model_path: "Church Slavonic (2.89% CER)"}
+    label: "Church Slavonic manuscripts"
+    scripts: [Cyrillic]
+    languages: [Church Slavonic]
+    kind: handwritten
+    crop: bbox
+    note: "CER 2.89 % on its validation set. Fast, runs on CPU."
+
+  - id: trocr-church-slavonic
+    engine: "TrOCR"
+    config: {model_path: "cyrillic-trocr/trocr-church-slavonic-handwritten"}
+    label: "Church Slavonic manuscripts (TrOCR)"
+    scripts: [Cyrillic]
+    languages: [Church Slavonic]
+    kind: handwritten
+    crop: bbox
+    note: "Val CER 3.80 %. Slower than CRNN-CTC, GPU recommended."
+
+  - id: trocr-glagolitic
+    engine: "TrOCR"
+    config: {model_path: "achimrabus/trocr-glagolitic-handwritten"}
+    label: "Glagolitic manuscripts, Latin transliteration"
+    scripts: [Glagolitic]
+    languages: []
+    kind: handwritten
+    crop: bbox
+    note: "Val CER 5.72 %. Outputs a Latin transliteration, not Glagolitic Unicode."
+
+  - id: crnn-ctc-glagolitic
+    engine: "CRNN-CTC (PyLaia-inspired)"
+    config: {model_path: "Glagolitic (5.33% CER)"}
+    label: "Glagolitic manuscripts"
+    scripts: [Glagolitic]
+    languages: []
+    kind: handwritten
+    crop: bbox
+    note: "CER 5.33 % on its validation set. Fast, runs on CPU."
+
+  - id: crnn-ctc-ukrainian
+    engine: "CRNN-CTC (PyLaia-inspired)"
+    config: {model_path: "Ukrainian (4.76% CER)"}
+    label: "Ukrainian handwriting, 19th-20th c."
+    scripts: [Cyrillic]
+    languages: [Ukrainian]
+    kind: handwritten
+    crop: polygon
+    note: "CER 4.76 % on its validation set. Trained on polygon-cut lines; reads clearly worse on rectangles."
+
+  - id: trocr-ukrainian
+    engine: "TrOCR"
+    config: {model_path: "cyrillic-trocr/trocr-ukrainian-handwritten"}
+    label: "Ukrainian handwriting, 19th-20th c. (TrOCR)"
+    scripts: [Cyrillic]
+    languages: [Ukrainian]
+    kind: handwritten
+    crop: bbox
+    note: "Val CER 4.99 %. GPU recommended."
+
+  - id: crnn-ctc-prosta-mova
+    engine: "CRNN-CTC (PyLaia-inspired)"
+    config: {model_path: "Prosta Mova (3.77% CER)"}
+    label: "Ruthenian (Prosta Mova) manuscripts, 16th-18th c."
+    scripts: [Cyrillic]
+    languages: [Ruthenian]
+    kind: handwritten
+    crop: bbox
+    note: "CER 3.77 % on its validation set. Fast, runs on CPU."
+
+  - id: crnn-ctc-russian
+    engine: "CRNN-CTC (PyLaia-inspired)"
+    config: {model_path: "Russian (6.92% CER)"}
+    label: "Russian handwriting and print, 18th-20th c."
+    scripts: [Cyrillic]
+    languages: [Russian]
+    kind: both
+    crop: bbox
+    note: "CER 6.92 % on its validation set. Fast, runs on CPU."
+
+  - id: trocr-kansallisarkisto-cyrillic
+    engine: "TrOCR"
+    config: {model_path: "Kansallisarkisto/cyrillic-htr-model"}
+    label: "Cyrillic handwriting, 17th-20th c. (National Archives of Finland)"
+    scripts: [Cyrillic]
+    languages: []
+    kind: handwritten
+    crop: bbox
+    note: "CER about 8 % as reported by its authors, not measured here. GPU recommended."
+
+  - id: trocr-kurrent-19
+    engine: "TrOCR"
+    config: {model_path: "dh-unibe/trocr-kurrent"}
+    label: "German Kurrent, 19th c."
+    scripts: [Latin]
+    languages: [German]
+    kind: handwritten
+    crop: bbox
+    note: "CER 2.66 % as reported by its authors, not measured here."
+
+  - id: trocr-kurrent-16-18
+    engine: "TrOCR"
+    config: {model_path: "dh-unibe/trocr-kurrent-XVI-XVII"}
+    label: "German Kurrent, 16th-18th c."
+    scripts: [Latin]
+    languages: [German]
+    kind: handwritten
+    crop: bbox
+    note: "CER 5.42 % as reported by its authors, not measured here."
+
+  - id: trocr-printed
+    engine: "TrOCR"
+    config: {model_path: "microsoft/trocr-base-printed"}
+    label: "Modern printed text, Latin script"
+    scripts: [Latin]
+    languages: []
+    kind: printed
+    crop: bbox
+    note: "General model for modern print, English training data. No historical forms."
+
+  - id: kraken-catmus-print
+    engine: "Kraken"
+    config: {model_path: "__zenodo__catmus-print"}
+    label: "Historical print, Latin script (CATMuS-Print)"
+    scripts: [Latin]
+    languages: []
+    kind: printed
+    crop: bbox
+    note: "Kraken base model for early modern and modern print. Downloaded from Zenodo on first use."
+
+  # ---- generic entries: any script; keep them last ----
+
+  - id: kraken7-ppocr-medium
+    engine: "Kraken 7 (PP-OCR)"
+    config: {model_path: "ppocr_medium"}
+    label: "Multilingual base model (Kraken 7, PP-OCRv6 medium)"
+    scripts: ["*"]
+    languages: []
+    kind: both
+    crop: bbox
+    note: "General line recogniser, fast. Not specialised for any historical script; postcards CER 14.4 %."
+
+  - id: chandra
+    engine: "Chandra"
+    config: {}
+    label: "Universal page OCR (Chandra 2, 90+ languages)"
+    scripts: ["*"]
+    languages: []
+    kind: both
+    crop: bbox
+    note: "Good for modern documents. Slow, needs a GPU with about 12 GB. A specialised model is far more accurate on historical scripts."
+
+  - id: qwen3-vl-8b
+    engine: "Qwen3-VL"
+    config: {model_preset: "__custom__", base_model: "Qwen/Qwen3-VL-8B-Instruct"}
+    label: "Vision-language model (Qwen3-VL 8B)"
+    scripts: ["*"]
+    languages: []
+    kind: both
+    crop: bbox
+    note: "Slow, needs a GPU with about 18 GB. May normalise or modernise spelling."
+
+  - id: commercial-gemini
+    engine: "Commercial APIs"
+    config: {provider: "Gemini"}
+    label: "Google Gemini (commercial API)"
+    scripts: ["*"]
+    languages: []
+    kind: both
+    crop: bbox
+    note: "Needs your own API key and sends the images to a third party. May normalise spelling."

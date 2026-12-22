@@ -24,16 +24,40 @@
     <main id="app">
         <!-- Left: Engine + Image controls -->
         <aside id="engine-panel" class="panel" data-panel="settings">
+            <section class="panel-section" id="material-card">
+                <h2>Material</h2>
+                <div class="mat-fields">
+                    <label>Script <select id="mat-script"><option value="unknown">Unknown / other</option></select></label>
+                    <label>Type <select id="mat-kind"></select></label>
+                    <label>Language <select id="mat-language"><option value="any">Any</option></select></label>
+                </div>
+                <div id="mat-result" class="hidden">
+                    <p id="mat-suggestion" class="mat-suggestion"></p>
+                    <p id="mat-note" class="muted"></p>
+                    <p id="mat-alternatives" class="muted"></p>
+                    <p class="muted mat-disclaimer">From a curated list, not a ranking measured on your material.</p>
+                </div>
+                <p id="mat-message" class="muted"></p>
+                <div class="mat-actions">
+                    <button id="mat-use" class="btn btn-primary hidden" type="button">Use</button>
+                    <span id="mat-status" class="mat-status"></span>
+                </div>
+            </section>
+
+            <hr>
 
 
             <section class="panel-section">
                 <h2>HTR Engine</h2>
+                <details id="engine-details">
+                <summary>Engine, model and parameters</summary>
                 <label for="engine-select">Engine</label>
                 <select id="engine-select" disabled>
                     <option>Loading engines…</option>
                 </select>
                 <p id="engine-description" class="muted"></p>
                 <div id="config-form"></div>
+                <p id="catalog-hint" class="muted"></p>
                 <div id="kraken-preset-row" class="hidden" style="margin-top:8px">
                     <label for="kraken-preset-select" style="display:block;font-size:0.78rem;margin-bottom:3px">Kraken Model Preset</label>
                     <select id="kraken-preset-select" style="width:100%">
@@ -42,6 +66,7 @@
                     <span id="kraken-preset-status" class="muted" style="font-size:0.72rem;display:block;margin-top:3px"></span>
                 </div>
                 <button id="btn-load-model" class="btn btn-primary" disabled>Load Model</button>
+                </details>
                 <div id="engine-status" class="status-badge hidden"></div>
             </section>
 
@@ -221,7 +246,10 @@
                         <h3>Compare</h3>
                         <p id="comparison-base-summary" class="muted"></p>
                     </div>
-                    <span id="comparison-status-badge" class="status-badge hidden"></span>
+                    <div class="comparison-header-right">
+                        <span id="comparison-status-badge" class="status-badge hidden"></span>
+                        <button id="btn-comparison-details" class="btn btn-small btn-outline" type="button" aria-expanded="true" title="Show or hide help, ground-truth controls and metric details">Hide details</button>
+                    </div>
                 </div>
                 <p id="comparison-help" class="comparison-help muted">
                     After the base transcription is ready, switch to another engine on the left, load its model, and run a comparison on the same segmented lines.

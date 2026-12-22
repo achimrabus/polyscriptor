@@ -28,6 +28,7 @@ class LineSegment(NamedTuple):
     image: Image.Image
     bbox: tuple  # (x1, y1, x2, y2)
     baseline: Optional[List[tuple]] = None  # List of (x, y) points
+    boundary: Optional[List[tuple]] = None  # Line polygon (x, y) in page coordinates
 
 
 @dataclass
@@ -330,6 +331,12 @@ class KrakenLineSegmenter:
                 else None
             )
 
+            boundary = (
+                [(int(p[0]), int(p[1])) for p in line.boundary]
+                if getattr(line, 'boundary', None)
+                else None
+            )
+
             if blla_boxes:
                 # Find which detected regions this line's bbox overlaps.
                 overlapping = self._overlapping_blla_boxes(bbox, blla_boxes)
@@ -362,7 +369,8 @@ class KrakenLineSegmenter:
                     continue
 
                 line_img = image.crop(clipped_bbox)
-                seg_line = LineSegment(image=line_img, bbox=clipped_bbox, baseline=baseline)
+                seg_line = LineSegment(image=line_img, bbox=clipped_bbox,
+                                       baseline=baseline, boundary=boundary)
                 seg_lines.append(seg_line)
 
                 if region_key not in regions_dict:
@@ -649,7 +657,10 @@ class KrakenLineSegmenter:
             for l in just_lines:
                 shifted_bbox = (l.bbox[0] - rx1, l.bbox[1],
                                 l.bbox[2] - rx1, l.bbox[3])
-                shifted_lines.append(LineSegment(l.image, shifted_bbox, l.baseline))
+                shifted_boundary = ([(x - rx1, y) for x, y in l.boundary]
+                                    if l.boundary else None)
+                shifted_lines.append(LineSegment(l.image, shifted_bbox, l.baseline,
+                                                 shifted_boundary))
             assignments = self._estimate_columns(shifted_lines, page_w=region_w,
                                                   max_columns=max_columns)
 

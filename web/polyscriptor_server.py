@@ -52,6 +52,8 @@ except ImportError:
     pass  # python-dotenv not installed — env vars must be set externally
 
 from htr_engine_base import get_global_registry, HTREngine, TranscriptionResult, load_runtime_profile
+from line_crop import cut_line
+import model_catalog
 from transcription_metrics import ComparisonMode, TranscriptionMetrics
 
 # Optional deployment profile — lets a deployment customise segmentation
@@ -180,6 +182,8 @@ def _create_engine_instance(engine_name: str):
 
 def _make_pool_key(engine_name: str, config: dict) -> str:
     """Build a key that uniquely identifies an engine+model combination."""
+    # The line crop is applied by the server, not the engine: same model, same slot.
+    config = {k: v for k, v in (config or {}).items() if k != "line_crop"}
     if engine_name == "Commercial APIs":
         provider = config.get("provider", "unknown")
         model = config.get("model", "unknown")
@@ -476,7 +480,8 @@ def _cleanup_expired_sessions() -> int:
     return len(expired)
 
 
-_SESSION_PASSTHROUGH_PATHS = {"/api/gpu", "/api/engines", "/api/kraken/presets", "/api/activity"}
+_SESSION_PASSTHROUGH_PATHS = {"/api/gpu", "/api/engines", "/api/kraken/presets", "/api/activity",
+                              "/api/catalog", "/api/recommend"}
 
 
 @app.middleware("http")
@@ -1239,6 +1244,92 @@ ENGINE_SCHEMAS = {
 
 
 # ---------------------------------------------------------------------------
+# Per-model line crop and the curated model catalog
+# ---------------------------------------------------------------------------
+
+def _line_crop_field() -> dict:
+    return {"key": "line_crop", "type": "select", "label": "Line crop", "default": "auto",
+            "options": [
+                {"label": "auto (model convention)", "value": "auto"},
+                {"label": "bbox (rectangle)", "value": "bbox"},
+                {"label": "polygon (masked)", "value": "polygon"},
+            ],
+            "hint": "How each line is cut from the page before recognition. A model reads "
+                    "best on lines cut the way its training lines were cut; auto uses the "
+                    "catalog entry of the model (bbox for models not in the catalog)."}
+
+
+# Engines that recognise cut-out lines (at least when a segmentation exists).
+_LINE_CROP_ENGINES = (
+    "CRNN-CTC (PyLaia-inspired)", "TrOCR", "Kraken", "Kraken 7 (PP-OCR)", "Qwen3-VL",
+    "Churro VLM", "LightOnOCR", "Chandra", "Commercial APIs", "OpenWebUI", "PaddleOCR-VL",
+)
+
+
+def _with_line_crop(schema_fn):
+    def wrapped():
+        schema = schema_fn()
+        schema["fields"] = list(schema.get("fields", [])) + [_line_crop_field()]
+        return schema
+    return wrapped
+
+
+for _name in _LINE_CROP_ENGINES:
+    if _name in ENGINE_SCHEMAS:
+        ENGINE_SCHEMAS[_name] = _with_line_crop(ENGINE_SCHEMAS[_name])
+
+
+try:
+    MODEL_CATALOG: List[model_catalog.CatalogEntry] = model_catalog.load_catalog()
+except Exception as _exc:  # noqa: BLE001 - a broken catalog must not stop the server
+    log.error(f"Model catalog not loaded: {_exc}")
+    MODEL_CATALOG = []
+
+
+def resolve_line_crop(engine_name: Optional[str], config: Optional[dict]) -> str:
+    """bbox or polygon for this engine configuration.
+
+    An explicit ``line_crop`` of bbox/polygon wins; otherwise (auto or missing) the
+    catalog entry of the model decides; models without an entry get bbox.
+    """
+    config = config or {}
+    explicit = config.get("line_crop")
+    if explicit in ("bbox", "polygon"):
+        return explicit
+    if engine_name:
+        entry = model_catalog.find_entry(MODEL_CATALOG, engine_name, config)
+        if entry is not None:
+            return entry.crop
+    return "bbox"
+
+
+def _catalog_entry_loadable(entry, _schemas: Optional[dict] = None) -> bool:
+    """Engine available here, and every select value of the entry is a current option."""
+    try:
+        reg_engine = get_global_registry().get_engine_by_name(entry.engine)
+        if not reg_engine or not reg_engine.is_available():
+            return False
+        if entry.engine not in ENGINE_SCHEMAS:
+            return False
+        if _schemas is not None and entry.engine in _schemas:
+            schema = _schemas[entry.engine]
+        else:
+            schema = ENGINE_SCHEMAS[entry.engine]()
+            if _schemas is not None:
+                _schemas[entry.engine] = schema
+        fields = {f["key"]: f for f in schema.get("fields", [])}
+        for key, value in entry.config.items():
+            field_def = fields.get(key)
+            if field_def and field_def.get("type") == "select" and field_def.get("options"):
+                if value not in {o.get("value") for o in field_def["options"]}:
+                    return False
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning(f"Catalog entry {entry.id}: loadability check failed: {exc}")
+        return False
+
+
+# ---------------------------------------------------------------------------
 # Request/response models
 # ---------------------------------------------------------------------------
 
@@ -1493,7 +1584,7 @@ async def _run_job(job: TranscriptionJob) -> None:
                 job.status = "cancelled"
                 return
 
-            line_img = line.image if line.image is not None else pil_image.crop(line.bbox)
+            line_img = cut_line(pil_image, line, resolve_line_crop(eff_engine_name, eff_config))
             img_array = np.array(line_img.convert("RGB"))
             if slot:
                 async with slot.lock:
@@ -1770,6 +1861,37 @@ async def list_engines():
     return engines
 
 
+class RecommendRequest(BaseModel):
+    script: str = "unknown"
+    kind: str = "handwritten"
+    language: Optional[str] = None
+
+
+@app.get("/api/catalog")
+async def get_catalog():
+    """The curated model catalog, each entry marked whether it can be loaded here."""
+    schemas: dict = {}
+    models = []
+    for entry in MODEL_CATALOG:
+        d = entry.to_dict()
+        d["loadable"] = await asyncio.to_thread(_catalog_entry_loadable, entry, schemas)
+        models.append(d)
+    return {"models": models}
+
+
+@app.post("/api/recommend")
+async def recommend_models(req: RecommendRequest):
+    """Suggestion (first) and up to two alternatives for a material, in catalog order.
+
+    A curated choice: catalog order is the priority, nothing is scored.
+    """
+    schemas: dict = {}
+    suggestions = await asyncio.to_thread(
+        model_catalog.recommend, MODEL_CATALOG, req.script, req.kind,
+        req.language or None, lambda e: _catalog_entry_loadable(e, schemas))
+    return {"suggestions": [e.to_dict() for e in suggestions]}
+
+
 @app.get("/api/engine/{name}/config-schema")
 async def get_config_schema(name: str):
     if name not in ENGINE_SCHEMAS:
@@ -1921,6 +2043,9 @@ async def load_engine(request: Request, req: EngineLoadRequest):
 
     # --- Config resolution (unchanged logic) ---
     config = dict(req.config)
+    # The line crop is applied per run from the live form values; keeping it out of
+    # the slot config stops one session's choice from leaking into shared slots.
+    config.pop("line_crop", None)
 
     if req.engine_name == "CRNN-CTC (PyLaia-inspired)" and "model_path" in config:
         custom_val = config.pop("custom_model_path", "").strip()
@@ -2042,6 +2167,17 @@ async def load_engine(request: Request, req: EngineLoadRequest):
     pool_key = _make_pool_key(req.engine_name, config)
 
     async with pool_lock:
+        # Same engine+model as this session already holds (e.g. only the line crop
+        # or another live setting changed): keep it, do not evict and reload.
+        if session.pool_key == pool_key and pool_key in engine_pool:
+            slot = engine_pool[pool_key]
+            slot.last_used = time.time()
+            loaded_engine = slot.engine
+            loaded_engine_name = slot.engine_name
+            loaded_config = slot.config
+            return {"success": True, "load_time_s": 0.0,
+                    "engine_name": req.engine_name, "reused": True, "pool_key": pool_key}
+
         # Release previous engine reference for this session
         if session.pool_key:
             _release_pool_reference(session.pool_key, reason="engine switch")
@@ -2864,7 +3000,7 @@ async def transcribe(request: Request, req: TranscribeRequest):
                     "message": f"Generating line {i + 1}/{len(lines)}...",
                 })
 
-                line_img = line.image if line.image is not None else pil_image.crop(line.bbox)
+                line_img = cut_line(pil_image, line, resolve_line_crop(eff_engine_name, eff_config))
                 img_array = np.array(line_img.convert("RGB"))
 
                 # Slot lock serializes access to this engine instance; keepalives
@@ -3020,7 +3156,7 @@ async def compare_run(request: Request, req: CompareRunRequest):
                     "message": f"Generating line {i + 1}/{len(lines)}...",
                 })
 
-                line_img = line.image if line.image is not None else pil_image.crop(line.bbox)
+                line_img = cut_line(pil_image, line, resolve_line_crop(eff_engine_name, eff_config))
                 img_array = np.array(line_img.convert("RGB"))
 
                 # Slot lock serializes access to this engine instance; keepalives

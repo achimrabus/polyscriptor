@@ -6,6 +6,7 @@
  */
 
 import { initEnginePanel } from './components/engine-panel.js';
+import { initMaterialCard } from './components/material-card.js';
 import { initImageViewer } from './components/image-viewer.js';
 import { initTranscriptionPanel } from './components/transcription-panel.js';
 import { initBatchPanel } from './components/batch-panel.js';
@@ -330,6 +331,7 @@ function initGlobalDropBlocker() {
 // ── Init ───────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
     initEnginePanel();
+    initMaterialCard();
     initImageViewer();
     initTranscriptionPanel();
     initComparisonPanel();

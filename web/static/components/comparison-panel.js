@@ -478,8 +478,30 @@ function renderSelectedGtRun() {
     }
 }
 
+function setDetailsCollapsed(collapsed) {
+    const panel = $('comparison-panel');
+    const btn = $('btn-comparison-details');
+    if (!panel || !btn) return;
+    panel.classList.toggle('details-collapsed', collapsed);
+    btn.textContent = collapsed ? 'Show details' : 'Hide details';
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    try { localStorage.setItem('cmpDetailsCollapsed', collapsed ? '1' : '0'); } catch (_) { /* ignore */ }
+}
+
 export function initComparisonPanel() {
     resetComparisonState();
+
+    // Compact view: hides help, ground-truth row and metric notes so the line
+    // list gets the height. Purely presentational; remembered per browser.
+    const detailsBtn = $('btn-comparison-details');
+    if (detailsBtn) {
+        let stored = false;
+        try { stored = localStorage.getItem('cmpDetailsCollapsed') === '1'; } catch (_) { /* ignore */ }
+        setDetailsCollapsed(stored);
+        detailsBtn.addEventListener('click', () => {
+            setDetailsCollapsed(!$('comparison-panel').classList.contains('details-collapsed'));
+        });
+    }
 
     $('btn-compare-toggle').addEventListener('click', () => {
         state.comparison.expanded = !state.comparison.expanded;

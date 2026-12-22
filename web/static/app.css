@@ -1178,6 +1178,34 @@ details[open] > .thinking-toggle::before { content: '▼ '; }
     font-size: 0.68rem;
     color: var(--text-muted);
 }
+/* "Hide details": compact comparison header so the line list gets the height.
+   GT leaderboard stays visible once scored (it is the result); only the upload
+   row, help text and card notes go. Cards become one dense row. */
+.comparison-header-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.comparison-panel.details-collapsed #comparison-help,
+.comparison-panel.details-collapsed .comparison-gt-row,
+.comparison-panel.details-collapsed #comparison-status,
+.comparison-panel.details-collapsed .comparison-summary-card .note {
+    display: none;
+}
+.comparison-panel.details-collapsed .comparison-gt { margin-bottom: 6px; }
+.comparison-panel.details-collapsed .gt-leaderboard { margin-top: 0; max-height: 7.5em; overflow-y: auto; }
+.comparison-panel.details-collapsed .gt-table th,
+.comparison-panel.details-collapsed .gt-table td { padding: 2px 8px; }
+.comparison-panel.details-collapsed .comparison-summary {
+    grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+    gap: 6px;
+    margin-bottom: 6px;
+}
+.comparison-panel.details-collapsed .comparison-summary-card { padding: 4px 7px; }
+.comparison-panel.details-collapsed .comparison-summary-card .label { margin-bottom: 1px; font-size: 0.62rem; }
+.comparison-panel.details-collapsed .comparison-summary-card .value { font-size: 0.85rem; }
+
 /* When active, the comparison panel fills the results column and lets only its
    line list scroll. */
 .comparison-panel:not(.hidden) {
@@ -1556,3 +1584,18 @@ details[open] > .thinking-toggle::before { content: '▼ '; }
     /* Full-width help modal */
     #help-modal { width: 100vw; max-height: 90vh; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
 }
+
+/* ── Material card (model selection) ─────────────────────────────── */
+#material-card .mat-fields { display: grid; grid-template-columns: 1fr; gap: 6px; margin-bottom: 8px; }
+#material-card .mat-fields label { display: flex; flex-direction: column; gap: 2px; font-size: 0.78rem; color: var(--text-dim); }
+#material-card .mat-fields select { width: 100%; }
+#material-card .mat-suggestion { margin: 4px 0 2px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+#material-card p { margin: 2px 0; }
+#material-card .mat-disclaimer { font-size: 0.72rem; font-style: italic; }
+#material-card .mat-actions { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+#material-card .mat-status { font-size: 0.78rem; color: var(--text-dim); }
+.link-btn { background: none; border: none; padding: 0; color: var(--primary); cursor: pointer; font: inherit; text-decoration: underline; }
+.link-btn:hover { color: var(--primary-hover); }
+#engine-details > summary { cursor: pointer; font-size: 0.85rem; color: var(--text-dim); margin: 4px 0 8px; }
+#engine-details[open] > summary { margin-bottom: 10px; }
+#catalog-hint:empty { display: none; }
