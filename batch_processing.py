@@ -63,6 +63,7 @@ from htr_engine_base import HTREngine, TranscriptionResult, get_global_registry
 
 # Segmentation imports
 from inference_page import LineSegmenter, LineSegment, PageXMLSegmenter
+from line_crop import CROP_MODES, cut_line, line_polygon
 
 # Check for optional dependencies
 try:
@@ -228,6 +229,11 @@ Examples:
                        help='Custom PAGE XML folder (default: check same folder and page/ subfolder)')
     parser.add_argument('--xml-suffix', type=str, default='.xml',
                        help='PAGE XML file suffix (default: .xml)')
+
+    parser.add_argument('--line-crop', choices=CROP_MODES, default='bbox',
+                       help='Line image: bbox = rectangle, polygon = everything outside the line '
+                            'polygon white. Use the cut the model was trained on; a mismatch can '
+                            'double the CER (default: bbox)')
 
     # Performance
     parser.add_argument('--batch-size', type=str, default='auto',
@@ -640,6 +646,7 @@ class BatchHTRProcessor:
         self.xml_used_count = 0  # Images processed with PAGE XML
         self.xml_failed_count = 0  # PAGE XML found but invalid/failed
         self.auto_seg_count = 0  # Images auto-segmented
+        self.no_polygon_count = 0  # Lines cut as bbox although --line-crop polygon was asked for
 
     def _setup_logging(self) -> logging.Logger:
         """Setup logging to file and console."""
@@ -870,6 +877,17 @@ class BatchHTRProcessor:
 
         pbar.close()
 
+    def _cut_line(self, page: Image.Image, line) -> Image.Image:
+        """Line image in the cut chosen with --line-crop.
+
+        Needs the segmenter's own line (bbox as x1,y1,x2,y2, polygon in coords or
+        boundary), so call it before lines are normalized for the CLI.
+        """
+        mode = self.args.line_crop
+        if mode == 'polygon' and not line_polygon(line):
+            self.no_polygon_count += 1
+        return cut_line(page, line, mode)
+
     def process_image(self, image_path: Path, xml_path: Optional[Path] = None) -> Dict[str, Any]:
         """Process single image with optional PAGE XML."""
         self.logger.debug(f"Processing {image_path.name}...")
@@ -901,6 +919,8 @@ class BatchHTRProcessor:
                         self.logger.info(f"  Using PAGE XML: {xml_path.name}")
                         xml_segmenter = PageXMLSegmenter(str(xml_path))
                         lines = xml_segmenter.segment_lines(image)
+                        for line in lines:
+                            line.image = self._cut_line(image, line)
                         self.logger.debug(f"  PAGE XML: {len(lines)} lines")
                         used_pagexml = True
                         self.xml_used_count += 1
@@ -941,7 +961,7 @@ class BatchHTRProcessor:
                         for line in blla_lines:
                             x1, y1, x2, y2 = line.bbox
                             normalized_lines.append(LineSegment(
-                                image=line.image,
+                                image=self._cut_line(image, line),
                                 bbox=(x1, y1, x2-x1, y2-y1),
                                 coords=line.baseline if hasattr(line, 'baseline') else None,
                                 text=None,
@@ -953,6 +973,9 @@ class BatchHTRProcessor:
                         # Classical segmentation (HPP or Kraken)
                         lines = self.segmenter.segment_lines(image)
                         self.logger.debug(f"  Segmented {len(lines)} lines")
+                        if self.args.segmentation_method == 'hpp':
+                            for line in lines:
+                                line.image = self._cut_line(image, line)
 
                     # Normalize Kraken Classical LineSegments to inference_page format
                     # Kraken: bbox=(x1,y1,x2,y2), baseline attribute
@@ -962,7 +985,7 @@ class BatchHTRProcessor:
                         for line in lines:
                             x1, y1, x2, y2 = line.bbox
                             normalized_lines.append(LineSegment(
-                                image=line.image,
+                                image=self._cut_line(image, line),
                                 bbox=(x1, y1, x2-x1, y2-y1),  # Convert to (x, y, w, h)
                                 coords=line.baseline if hasattr(line, 'baseline') else None,
                                 text=None,
@@ -1208,6 +1231,8 @@ class BatchHTRProcessor:
                 'engine': self.args.engine,
                 'model': str(self.args.model_path or self.args.model_id or 'default'),
                 'segmentation': self.args.segmentation_method,
+                'line_crop': self.args.line_crop,
+                'lines_without_polygon': self.no_polygon_count,
                 'total_images': len(self.results),
                 'total_errors': len(self.errors),
                 'timestamp': datetime.now().isoformat(),
@@ -1255,6 +1280,9 @@ class BatchHTRProcessor:
                 self.logger.info(f"  - PAGE XML failed/invalid: {self.xml_failed_count}")
             self.logger.info(f"  - Auto-segmented: {self.auto_seg_count}")
 
+        self.logger.info(f"Line crop: {self.args.line_crop}")
+        if self.no_polygon_count:
+            self.logger.warning(f"  - {self.no_polygon_count} lines had no polygon and were cut as bbox")
         self.logger.info(f"Total lines transcribed: {total_lines}")
         self.logger.info(f"Total characters: {total_chars}")
         if avg_confidence:

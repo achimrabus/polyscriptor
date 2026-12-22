@@ -497,6 +497,7 @@ python3 batch_processing.py \
 - `--engine`: crnn-ctc, TrOCR, Qwen3-VL, LightOnOCR, Party, Kraken, kraken7, PaddleOCR, GLM-OCR, dots.mocr (the names shown in the web interface, or short names such as `kraken7` for Kraken 7 (PP-OCR))
 - `--segmentation-method`: kraken-blla (neural, handles multiple columns), kraken (classical), hpp (fast, default), none (pre-segmented lines); page engines (GLM-OCR, dots.mocr, PaddleOCR) ignore it
 - `--use-pagexml`: Auto-detect and use existing PAGE XML segmentation
+- `--line-crop {bbox,polygon}`: Line image passed to the engine: the rectangle (default) or the line polygon with everything outside it white. Use the crop the model was trained on; a mismatch can double the CER
 - `--resume`: Skip already-processed files
 - `--dry-run`: Test without writing output
 - `--flip-rtl`: Flip line images horizontally for RTL scripts (see below)
