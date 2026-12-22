@@ -703,6 +703,7 @@ class TranscriptionGUI(QMainWindow):
 
         # Check if Kraken is available
         try:
+            import kraken  # noqa: F401  (kraken_segmenter itself imports without it)
             from kraken_segmenter import KrakenLineSegmenter
             KRAKEN_AVAILABLE = True
         except ImportError:
@@ -716,7 +717,7 @@ class TranscriptionGUI(QMainWindow):
         if KRAKEN_AVAILABLE:
             self.seg_method_combo.addItem("Kraken Classical", "Kraken")
             self.seg_method_combo.addItem("Kraken Neural (blla)", "KrakenBLLA")
-            self.seg_method_combo.setCurrentIndex(1)  # Default to Kraken Classical if available
+            self.seg_method_combo.setCurrentIndex(2)  # Default to Kraken Neural (blla)
         else:
             self.seg_method_combo.addItem("Kraken (Not installed)", None)
             self.seg_method_combo.model().item(1).setEnabled(False)

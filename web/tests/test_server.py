@@ -726,11 +726,11 @@ def test_omitted_seg_method_keeps_existing_segmentation():
 
 
 def test_omitted_seg_method_falls_back_to_kraken_without_cache():
-    assert server_mod._desired_seg_source({}, None, None) == "kraken"
+    assert server_mod._desired_seg_source({}, None, None) == "kraken-blla"
 
 
 def test_omitted_seg_method_ignores_page_level_pseudo_segmentation():
-    assert server_mod._desired_seg_source(_img("page"), None, None) == "kraken"
+    assert server_mod._desired_seg_source(_img("page"), None, None) == "kraken-blla"
 
 
 def test_explicit_seg_method_still_forces_that_method():
@@ -769,4 +769,4 @@ def test_cached_pagexml_layout_is_not_reused_once_xml_is_out_of_play():
     """use_pagexml=False leaves xml_path None; silently reusing the XML layout
     would contradict the caller."""
     img = _img("pagexml", lines=12)
-    assert server_mod._desired_seg_source(img, None, None) == "kraken"
+    assert server_mod._desired_seg_source(img, None, None) == "kraken-blla"

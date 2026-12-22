@@ -37,13 +37,13 @@ ENGINES = {
     "CRNN-CTC": {
         "needs_model_path": True,
         "needs_model_id": False,
-        "default_segmentation": "kraken",
+        "default_segmentation": "kraken-blla",
         "supports_beams": False,
     },
     "TrOCR": {
         "needs_model_path": True,
         "needs_model_id": True,
-        "default_segmentation": "kraken",
+        "default_segmentation": "kraken-blla",
         "supports_beams": True,
     },
     "Qwen3-VL": {
@@ -72,7 +72,7 @@ ENGINES = {
     "Churro": {
         "needs_model_path": True,
         "needs_model_id": True,
-        "default_segmentation": "kraken",
+        "default_segmentation": "kraken-blla",
         "supports_beams": False,
     },
     "OpenWebUI": {
@@ -86,7 +86,7 @@ ENGINES = {
     "LightOnOCR": {
         "needs_model_path": False,
         "needs_model_id": True,  # HuggingFace model ID
-        "default_segmentation": "kraken",  # LINE-LEVEL model
+        "default_segmentation": "kraken-blla",  # LINE-LEVEL model
         "supports_beams": False,
         "has_lighton_options": True,  # Enable LightOnOCR-specific controls
         "warning": "Requires transformers from git: pip install git+https://github.com/huggingface/transformers.git",
@@ -95,7 +95,7 @@ ENGINES = {
         "needs_model_path": False,
         "needs_model_id": True,
         "needs_adapter": True,
-        "default_segmentation": "kraken",  # Crop/line-focused model
+        "default_segmentation": "kraken-blla",  # Crop/line-focused model
         "supports_beams": False,
         "has_lapa_options": True,
         "warning": "12B VLM + LoRA. On 24GB GPUs use 8bit/4bit quantization.",
@@ -123,7 +123,7 @@ BUILTIN_PRESETS = {
     "Church Slavonic (CRNN-CTC + Kraken)": {
         "engine": "CRNN-CTC",
         "model_path": "models/pylaia_church_slavonic_20251103_162857/best_model.pt",
-        "segmentation_method": "kraken",
+        "segmentation_method": "kraken-blla",
         "use_pagexml": True,
         "device": "cuda:0",
         "output_formats": ["txt"],
@@ -131,7 +131,7 @@ BUILTIN_PRESETS = {
     "Ukrainian (CRNN-CTC + Kraken)": {
         "engine": "CRNN-CTC",
         "model_path": "models/pylaia_ukrainian_pagexml_20251101_182736/best_model.pt",
-        "segmentation_method": "kraken",
+        "segmentation_method": "kraken-blla",
         "use_pagexml": True,
         "device": "cuda:0",
         "output_formats": ["txt"],
@@ -139,7 +139,7 @@ BUILTIN_PRESETS = {
     "Glagolitic (CRNN-CTC + Kraken)": {
         "engine": "CRNN-CTC",
         "model_path": "models/pylaia_glagolitic_with_spaces_20251102_182103/best_model.pt",
-        "segmentation_method": "kraken",
+        "segmentation_method": "kraken-blla",
         "use_pagexml": True,
         "device": "cuda:0",
         "output_formats": ["txt"],
@@ -147,7 +147,7 @@ BUILTIN_PRESETS = {
     "Russian (TrOCR HF)": {
         "engine": "TrOCR",
         "model_id": "kazars24/trocr-base-handwritten-ru",
-        "segmentation_method": "kraken",
+        "segmentation_method": "kraken-blla",
         "use_pagexml": True,
         "device": "cuda:0",
         "output_formats": ["txt"],
@@ -182,7 +182,7 @@ BUILTIN_PRESETS = {
     "Church Slavonic (Qwen3-VL Lines + PAGE XML)": {
         "engine": "Qwen3-VL",
         "model_id": "wjbmattingly/Qwen3-VL-8B-old-church-slavonic-line-3-epochs",
-        "segmentation_method": "kraken",
+        "segmentation_method": "kraken-blla",
         "use_pagexml": True,
         "line_mode": True,  # Force line segmentation for line-trained model
         "device": "cuda:0",
@@ -191,7 +191,7 @@ BUILTIN_PRESETS = {
     "German Shorthand (LightOnOCR)": {
         "engine": "LightOnOCR",
         "model_id": "wjbmattingly/LightOnOCR-2-1B-german-shorthand-line",
-        "segmentation_method": "kraken",
+        "segmentation_method": "kraken-blla",
         "use_pagexml": True,
         "device": "cuda:0",
         "output_formats": ["txt"],
@@ -201,7 +201,7 @@ BUILTIN_PRESETS = {
     "Multilingual (LightOnOCR Base)": {
         "engine": "LightOnOCR",
         "model_id": "lightonai/LightOnOCR-2-1B-base",
-        "segmentation_method": "kraken",
+        "segmentation_method": "kraken-blla",
         "use_pagexml": True,
         "device": "cuda:0",
         "output_formats": ["txt"],
@@ -212,7 +212,7 @@ BUILTIN_PRESETS = {
         "engine": "LapaOCR",
         "model_id": "lapa-llm/lapa-v0.1.2-instruct",
         "adapter": "VmF0x/lapa-ocr-lora",
-        "segmentation_method": "kraken",
+        "segmentation_method": "kraken-blla",
         "use_pagexml": True,
         "device": "cuda:0",
         "output_formats": ["txt"],
@@ -566,10 +566,10 @@ class PolyscriptorBatchGUI(QMainWindow):
         method_layout = QHBoxLayout()
         method_layout.addWidget(QLabel("Method:"))
         self.seg_method_combo = QComboBox()
-        self.seg_method_combo.addItems(["kraken", "kraken-blla", "hpp", "none"])
+        self.seg_method_combo.addItems(["kraken-blla", "kraken", "hpp", "none"])
         self.seg_method_combo.setToolTip(
+            "kraken-blla: Kraken Neural (blla) — multi-column, baseline-aware (recommended)\n"
             "kraken: Kraken classical segmentation\n"
-            "kraken-blla: Kraken Neural (blla) — multi-column, baseline-aware\n"
             "hpp: Horizontal projection (fast)\n"
             "none: Pre-segmented line images"
         )
@@ -835,7 +835,7 @@ class PolyscriptorBatchGUI(QMainWindow):
         self.paddle_group.setVisible(config.get("has_paddle_options", False))
 
         # Set default segmentation method
-        default_seg = config.get("default_segmentation", "kraken")
+        default_seg = config.get("default_segmentation", "kraken-blla")
         idx = self.seg_method_combo.findText(default_seg)
         if idx >= 0:
             self.seg_method_combo.setCurrentIndex(idx)
@@ -1114,8 +1114,8 @@ class PolyscriptorBatchGUI(QMainWindow):
         cmd += ["--device", config["device"]]
 
         # Segmentation
-        if config["segmentation_method"] != "none":
-            cmd += ["--segmentation-method", config["segmentation_method"]]
+        # always explicit: leaving out "none" would run the CLI default instead
+        cmd += ["--segmentation-method", config["segmentation_method"]]
         if config.get("seg_model"):
             cmd += ["--seg-model", config["seg_model"]]
 

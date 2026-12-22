@@ -1341,7 +1341,7 @@ class EngineLoadRequest(BaseModel):
 class TranscribeRequest(BaseModel):
     image_id: str
     # kraken, kraken-blla, hpp — None keeps the segmentation already in the
-    # session (see _desired_seg_source) and falls back to kraken if there is none
+    # session (see _desired_seg_source) and falls back to kraken-blla if there is none
     seg_method: Optional[str] = None
     seg_device: str = "cpu"
     max_columns: int = 6          # blla: max sub-columns per region (iterative splitting)
@@ -2691,7 +2691,7 @@ async def image_info(request: Request, image_id: str):
     }
 
 
-DEFAULT_SEG_METHOD = "kraken"
+DEFAULT_SEG_METHOD = "kraken-blla"
 
 # Sources that do not describe a real line layout: either nothing has run yet,
 # or a page-level engine parked a single full-page pseudo line under "page".
@@ -2873,7 +2873,7 @@ async def delete_region(request: Request, image_id: str, region_index: int):
 async def segment_image(
     request: Request,
     image_id: str,
-    method: str = "kraken",
+    method: str = DEFAULT_SEG_METHOD,
     device: str = "cpu",
     max_columns: int = 6,
     split_width_fraction: float = 0.20,

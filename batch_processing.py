@@ -18,6 +18,7 @@ Author: Polyscriptor Team
 
 import argparse
 import sys
+import importlib.util
 import json
 import logging
 import time
@@ -73,11 +74,10 @@ except ImportError:
     TORCH_AVAILABLE = False
     print("Warning: PyTorch not available. GPU processing disabled.")
 
-try:
-    from kraken_segmenter import KrakenLineSegmenter
-    KRAKEN_AVAILABLE = True
-except ImportError:
-    KRAKEN_AVAILABLE = False
+# kraken_segmenter imports kraken only when a segmenter is created, so importing it
+# says nothing about whether kraken is installed
+from kraken_segmenter import KrakenLineSegmenter
+KRAKEN_AVAILABLE = importlib.util.find_spec("kraken") is not None
 
 
 # Engine-specific recommendations (conservative defaults)
@@ -179,7 +179,7 @@ Examples:
   %(prog)s --input-folder images/ \\
            --engine TrOCR \\
            --model-id kazars24/trocr-base-handwritten-ru \\
-           --segmentation-method kraken \\
+           --segmentation-method kraken-blla \\
            --output-format txt,csv,pagexml
 
   # Dry run (preview without processing)
@@ -208,15 +208,16 @@ Examples:
                        help='Output format (can be specified multiple times): txt, csv, pagexml, json')
 
     # Segmentation
-    parser.add_argument('--segmentation-method', type=str, default='hpp',
+    parser.add_argument('--segmentation-method', type=str, default=None,
                        choices=['hpp', 'kraken', 'kraken-blla', 'none'],
-                       help='Line segmentation method: hpp, kraken, kraken-blla (neural, multi-column), none (default: hpp)')
+                       help='Line segmentation method: kraken-blla (neural, multi-column), kraken (classical), hpp, none '
+                            '(default: kraken-blla; hpp if Kraken is not installed)')
     parser.add_argument('--segmentation-sensitivity', type=float, default=0.05,
-                       help='HPP sensitivity (0.01-0.1, default: 0.05)')
+                       help='HPP only: sensitivity (0.01-0.1, default: 0.05)')
     parser.add_argument('--min-line-height', type=int, default=15,
-                       help='Minimum line height in pixels (default: 15)')
+                       help='HPP only: minimum line height in pixels (default: 15)')
     parser.add_argument('--min-gap', type=int, default=5,
-                       help='Minimum gap between lines (default: 5)')
+                       help='HPP only: minimum gap between lines (default: 5)')
     parser.add_argument('--seg-model', type=Path, default=None,
                        help='Path to custom segmentation .mlmodel for kraken-blla (default: pagexml/blla.mlmodel)')
 
@@ -335,6 +336,9 @@ Examples:
             parser.error("OpenWebUI requires --api-key or OPENWEBUI_API_KEY environment variable")
         if not args.model_id:
             parser.error("OpenWebUI requires --model-id (e.g., 'gpt-4-vision-preview' or model from server)")
+
+    if args.segmentation_method is None:
+        args.segmentation_method = 'kraken-blla' if KRAKEN_AVAILABLE else 'hpp'
 
     if args.segmentation_method in ('kraken', 'kraken-blla') and not KRAKEN_AVAILABLE:
         parser.error("Kraken not installed. Install it in a fresh environment together with the rest: pip install -r requirements.txt -r requirements-kraken.txt (see README)")

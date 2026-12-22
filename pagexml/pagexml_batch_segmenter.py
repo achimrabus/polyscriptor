@@ -275,8 +275,14 @@ def process_image_neural(
             # Extract bbox
             if hasattr(line, 'bbox'):
                 bbox = tuple(int(v) for v in line.bbox)
+            elif getattr(line, 'boundary', None):
+                # kraken 6 lines have no bbox; their polygon covers the written line
+                xs = [p[0] for p in line.boundary]
+                ys = [p[1] for p in line.boundary]
+                bbox = (max(0, int(min(xs))), max(0, int(min(ys))),
+                        min(w, int(max(xs))), min(h, int(max(ys))))
             else:
-                # Compute from baseline if bbox not available
+                # Compute from baseline if there is no polygon either
                 if hasattr(line, 'baseline') and line.baseline:
                     xs = [p[0] for p in line.baseline]
                     ys = [p[1] for p in line.baseline]

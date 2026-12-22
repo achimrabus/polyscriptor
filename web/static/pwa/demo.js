@@ -6,7 +6,8 @@
 
 // ── LocalStorage keys ──────────────────────────────────────────────────
 const LS_ENGINE     = 'pwa_last_engine';
-const LS_SEG_METHOD = 'pwa_seg_method';
+// v2: the old key also stored the former default (classical) without the user choosing it
+const LS_SEG_METHOD = 'pwa_seg_method_v2';
 const LS_MODEL = name => `pwa_last_model_${name}`;
 
 // ── State ──────────────────────────────────────────────────────────────
@@ -452,7 +453,7 @@ async function segmentImage() {
   setStatus('Detecting lines…');
   clearBboxes();
 
-  const method = el.segMethodSelect.value || 'kraken';
+  const method = el.segMethodSelect.value || 'kraken-blla';
   localStorage.setItem(LS_SEG_METHOD, method);
 
   try {
@@ -490,7 +491,7 @@ async function startTranscription() {
   el.resultsCard.hidden  = true;
   el.resultsList.innerHTML = '';
 
-  const method = el.segMethodSelect.value || 'kraken';
+  const method = el.segMethodSelect.value || 'kraken-blla';
 
   const body = JSON.stringify({
     image_id:   state.imageId,

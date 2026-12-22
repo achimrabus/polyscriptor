@@ -104,13 +104,14 @@ export function initImageViewer() {
         const clickX = (e.clientX - rect.left) * scaleX;
         const clickY = (e.clientY - rect.top) * scaleY;
 
-        for (let i = 0; i < currentBboxes.length; i++) {
-            const [x1, y1, x2, y2] = currentBboxes[i];
-            if (clickX >= x1 && clickX <= x2 && clickY >= y1 && clickY <= y2) {
-                emit('highlight-line', { index: i });
-                break;
-            }
-        }
+        // Boxes of neighbouring lines overlap: take the one whose middle is closest.
+        let hit = -1, best = Infinity;
+        currentBboxes.forEach(([x1, y1, x2, y2], i) => {
+            if (clickX < x1 || clickX > x2 || clickY < y1 || clickY > y2) return;
+            const d = Math.abs(clickY - (y1 + y2) / 2);
+            if (d < best) { best = d; hit = i; }
+        });
+        if (hit >= 0) emit('highlight-line', { index: hit });
     });
 }
 

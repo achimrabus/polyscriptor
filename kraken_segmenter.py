@@ -13,7 +13,7 @@ Supports two modes:
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, NamedTuple, Tuple, Dict
+from typing import Callable, Any, List, Optional, NamedTuple, Tuple, Dict
 from PIL import Image
 import numpy as np
 
@@ -393,9 +393,11 @@ class KrakenLineSegmenter:
             if len(regions_dict) == prev_size:
                 break  # no new splits — converged
 
-        # Build SegRegion objects
+        # Build SegRegion objects. Columns and reading order are decided on the narrow
+        # baseline bands; only then does each line get the box it is read from.
         regions, ordered_lines = self._build_regions(regions_dict, seg_lines, w,
-                                                      text_direction=text_direction)
+                                                      text_direction=text_direction,
+                                                      fit=self._line_fitter(image, seg_lines))
 
         elapsed = time.time() - start
         print(f"[KrakenSegmenter] blla completed in {elapsed:.2f}s")
@@ -437,8 +439,64 @@ class KrakenLineSegmenter:
     # ── helpers ───────────────────────────────────────────────────────
 
     @staticmethod
+    def _polygon_y_range(polygon, x1: float, x2: float) -> Optional[Tuple[float, float]]:
+        """Top and bottom of *polygon* between x1 and x2."""
+        ys = [y for x, y in polygon if x1 <= x <= x2]
+        for (ax, ay), (bx, by) in zip(polygon, polygon[1:] + polygon[:1]):
+            for x in (x1, x2):
+                if min(ax, bx) < x < max(ax, bx):
+                    ys.append(ay + (by - ay) * (x - ax) / (bx - ax))
+        return (min(ys), max(ys)) if ys else None
+
+    @classmethod
+    def _line_fitter(cls, image: Image.Image,
+                     lines: List[LineSegment]) -> Callable[[LineSegment], LineSegment]:
+        """Function that widens a line from its baseline band to the written line.
+
+        The box is taken from kraken's line polygon. A side that was clipped at a
+        column border stays there. Lines without a polygon get the median extent of
+        the page's other lines; if no line has one, the band is kept.
+        """
+        def base_y(line):
+            return (min(p[1] for p in line.baseline), max(p[1] for p in line.baseline))
+
+        extents = []
+        for line in lines:
+            if line.boundary and len(line.boundary) >= 3 and line.baseline:
+                ys = [p[1] for p in line.boundary]
+                top, bottom = base_y(line)
+                extents.append((top - min(ys), max(ys) - bottom))
+        above, below = ((int(np.median(e)) for e in zip(*extents)) if extents else (0, 0))
+
+        def fit(line: LineSegment) -> LineSegment:
+            x1, y1, x2, y2 = line.bbox
+            polygon = line.boundary if line.boundary and len(line.boundary) >= 3 else None
+            y_range = cls._polygon_y_range(polygon, x1, x2) if polygon else None
+            if y_range:
+                y1, y2 = y_range
+                if line.baseline:
+                    bx = [p[0] for p in line.baseline]
+                    px = [p[0] for p in polygon]
+                    x1 = min(x1, min(px)) if x1 <= min(bx) else x1
+                    x2 = max(x2, max(px)) if x2 >= max(bx) else x2
+            elif extents and line.baseline:
+                top, bottom = base_y(line)
+                y1, y2 = top - above, bottom + below
+            box = (max(0, int(x1)), max(0, int(y1)),
+                   min(image.width, int(np.ceil(x2))), min(image.height, int(np.ceil(y2))))
+            if box[2] <= box[0] or box[3] <= box[1] or box == line.bbox:
+                return line
+            return line._replace(image=image.crop(box), bbox=box)
+
+        return fit
+
+    @staticmethod
     def _extract_bbox(line) -> Optional[Tuple[int, int, int, int]]:
-        """Extract (x1,y1,x2,y2) bbox from a blla line object."""
+        """Narrow (x1,y1,x2,y2) band around the baseline of a blla line.
+
+        Used to place the line in its region and row, where tall boxes of neighbouring
+        lines would overlap. Not the box the line is read from, see _line_fitter.
+        """
         if hasattr(line, 'bbox'):
             return tuple(int(v) for v in line.bbox)
         if hasattr(line, 'baseline') and line.baseline:
@@ -769,9 +827,12 @@ class KrakenLineSegmenter:
         all_lines: list,
         page_w: int,
         text_direction: str = 'horizontal-lr',
+        fit: Optional[Callable[[LineSegment], LineSegment]] = None,
     ) -> Tuple[List[SegRegion], List[LineSegment]]:
         """
         Build SegRegion objects from regions_dict.
+
+        *fit* replaces each line once regions and reading order are settled.
 
         Returns (regions, ordered_lines) where ordered_lines is sorted by
         region (left-to-right for LTR, right-to-left for RTL) then
@@ -799,6 +860,8 @@ class KrakenLineSegmenter:
             # of the same row (blla often splits a handwritten line in two)
             # left-to-right (right-to-left for RTL).
             region_lines[:] = self._row_order(region_lines, rtl)
+            if fit is not None:
+                region_lines[:] = [(i, fit(l)) for i, l in region_lines]
 
             region_id = f"r_{ri}"
             line_ids = [f"l_{i + 1}" for i, _ in region_lines]
